@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { Button } from "@dynatrace/strato-components/buttons";
 import { Flex } from "@dynatrace/strato-components/layouts";
 import { Text } from "@dynatrace/strato-components/typography";
@@ -20,6 +21,26 @@ import { Section } from "../components/Section";
 import { Panel } from "../components/Panel";
 
 const SS_KEY = "se-ai-fieldcraft:system-prompt";
+
+// Shared button border style for consistent visibility
+const BTN_BORDER = { border: "1px solid var(--dt-color-border-default)" } as React.CSSProperties;
+
+// Source color helpers (same as Skills page)
+const KNOWN_SOURCE_COLORS: Record<string, string> = {
+  "Claude Code": "#1496FF",
+  "Claude Chat": "#9C67D7",
+  "Claude Code (Personal)": "#73BE28",
+  "Claude Cowork": "#9C67D7",
+  "Github CoPilot": "#BEDF2A",
+  Other: "#BEDF2A",
+};
+const FALLBACK_COLORS = ["#1496FF", "#9C67D7", "#73BE28", "#BEDF2A"];
+function colorFor(source: string): string {
+  if (KNOWN_SOURCE_COLORS[source]) return KNOWN_SOURCE_COLORS[source];
+  let hash = 0;
+  for (let i = 0; i < source.length; i += 1) hash = (hash * 31 + source.charCodeAt(i)) >>> 0;
+  return FALLBACK_COLORS[hash % FALLBACK_COLORS.length];
+}
 
 function uid() {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -195,13 +216,15 @@ function SectionEditor({
           title={collapsed ? "Expand" : "Collapse"}
           style={{
             background: "transparent",
-            border: "none",
+            border: "1px solid var(--dt-color-border-default)",
             color: "var(--dt-color-text-primary)",
             cursor: "pointer",
             fontSize: 12,
-            padding: 0,
-            width: 18,
+            padding: "0 4px",
+            width: 24,
+            height: 24,
             textAlign: "center",
+            borderRadius: 3,
           }}
         >
           {collapsed ? "▶" : "▼"}
@@ -222,17 +245,17 @@ function SectionEditor({
           {section.name || "Preamble (no heading)"}
         </span>
         {section.name.trim() && (
-          <Button variant="default" onClick={onPersist} title="Save as template">
+          <Button variant="default" style={BTN_BORDER} onClick={onPersist} title="Save as template">
             Persist
           </Button>
         )}
-        <Button variant="default" onClick={onInsertAbove}>
+        <Button variant="default" style={BTN_BORDER} onClick={onInsertAbove}>
           + Above
         </Button>
-        <Button variant="default" onClick={onInsertBelow}>
+        <Button variant="default" style={BTN_BORDER} onClick={onInsertBelow}>
           + Below
         </Button>
-        <Button variant="emphasized" color="critical" onClick={onRemove}>
+        <Button variant="emphasized" color="critical" style={BTN_BORDER} onClick={onRemove}>
           Remove
         </Button>
       </div>
@@ -299,9 +322,10 @@ export const SystemPromptPage = () => {
   const [dropPosition, setDropPosition] = useState<"above" | "below" | null>(null);
   const [previewMode, setPreviewMode] = useState<"rendered" | "raw">("rendered");
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [fetching, setFetching] = useState(false);
   const sessionRestored = useRef(false);
 
-  // Restore state from sessionStorage on mount (before API loads)
+  // Restore state from sessionStorage on mount
   useEffect(() => {
     try {
       const saved = sessionStorage.getItem(SS_KEY);
@@ -317,7 +341,7 @@ export const SystemPromptPage = () => {
     sessionRestored.current = true;
   }, []);
 
-  // Persist state to sessionStorage on every change (after initial restore)
+  // Persist state to sessionStorage on every change
   useEffect(() => {
     if (!sessionRestored.current) return;
     try {
@@ -396,6 +420,45 @@ export const SystemPromptPage = () => {
     },
     []
   );
+
+  const fetchClaudeMdFromApi = async () => {
+    if (!settings?.apiToken) {
+      setError("No API token configured. Add one in Settings.");
+      return;
+    }
+    setFetching(true);
+    setError(null);
+    try {
+      const base = window.location.origin;
+      const filter = `type == 'se-ai-fieldcraft' and name == 'prompts'`;
+      const listResp = await fetch(
+        `${base}/platform/document/v1/documents?filter=${encodeURIComponent(filter)}&pageSize=1`,
+        { headers: { Authorization: `Api-Token ${settings.apiToken}` } }
+      );
+      if (!listResp.ok) throw new Error(`API error: ${listResp.status} ${listResp.statusText}`);
+      const list = await listResp.json() as { documents?: { id: string }[] };
+      const doc = list.documents?.[0];
+      if (!doc) throw new Error("No saved prompts document found in this environment.");
+
+      const contentResp = await fetch(
+        `${base}/platform/document/v1/documents/${doc.id}/content`,
+        { headers: { Authorization: `Api-Token ${settings.apiToken}` } }
+      );
+      if (!contentResp.ok) throw new Error(`Content error: ${contentResp.status}`);
+      const prompts = JSON.parse(await contentResp.text()) as PromptEntry[];
+      if (!prompts.length) throw new Error("No prompts saved yet.");
+
+      const entry = prompts[0];
+      setSections(entry.sections.map((s) => ({ ...s, id: uid() })));
+      setCollapsedMap({});
+      setPromptName(entry.name);
+      setShowHistory(false);
+    } catch (e) {
+      setError(`Fetch failed: ${String(e)}`);
+    } finally {
+      setFetching(false);
+    }
+  };
 
   const handleDragStart = (id: string) => (e: React.DragEvent) => {
     setDraggedId(id);
@@ -544,6 +607,7 @@ export const SystemPromptPage = () => {
           </Flex>
           <Button
             variant="default"
+            style={BTN_BORDER}
             onClick={() => {
               setSections(STARTER_SECTIONS.map((s) => ({ ...s, id: `${s.id}-${Date.now()}` })));
               setCollapsedMap({});
@@ -551,14 +615,15 @@ export const SystemPromptPage = () => {
           >
             Load Starter CLAUDE.md
           </Button>
-          <Button variant="emphasized" onClick={() => setShowHistory((v) => !v)}>
+          <Button variant="emphasized" style={BTN_BORDER} onClick={() => setShowHistory((v) => !v)}>
             {showHistory ? "Hide History" : "Load from History"}
           </Button>
-          <Button variant="accent" onClick={saveToHistory} disabled={saving}>
+          <Button variant="accent" style={BTN_BORDER} onClick={saveToHistory} disabled={saving}>
             Save to History
           </Button>
           <Button
             variant="default"
+            style={BTN_BORDER}
             onClick={async () => {
               setShowSkillsTable((v) => !v);
               if (!showSkillsTable && skillsTable.length === 0) {
@@ -576,7 +641,7 @@ export const SystemPromptPage = () => {
           >
             {showSkillsTable ? "Hide Skills" : "View Skills"}
           </Button>
-          <Button variant="accent" onClick={downloadClaudeMd}>
+          <Button variant="accent" style={BTN_BORDER} onClick={downloadClaudeMd}>
             Download CLAUDE.md
           </Button>
         </Flex>
@@ -612,8 +677,17 @@ export const SystemPromptPage = () => {
                         disabled={idx === slice.length - 1}
                         style={{ background: "none", border: "1px solid var(--dt-color-border-default)", borderRadius: 4, color: "var(--dt-color-text-primary)", cursor: idx === slice.length - 1 ? "default" : "pointer", padding: "4px 10px", opacity: idx === slice.length - 1 ? 0.3 : 1 }}
                       >▶</button>
-                      <Button variant="emphasized" onClick={() => loadFromHistory(entry)}>Load</Button>
-                      <Button variant="emphasized" color="critical" onClick={() => deleteFromHistory(entry.id)}>Delete</Button>
+                      <Button variant="emphasized" style={BTN_BORDER} onClick={() => loadFromHistory(entry)}>Load</Button>
+                      <Button variant="emphasized" color="critical" style={BTN_BORDER} onClick={() => deleteFromHistory(entry.id)}>Delete</Button>
+                      <Button
+                        variant="default"
+                        style={BTN_BORDER}
+                        onClick={fetchClaudeMdFromApi}
+                        disabled={fetching}
+                        title={settings?.apiToken ? "Fetch latest prompt from DT Document API" : "Configure API token in Settings first"}
+                      >
+                        {fetching ? "Fetching…" : "Fetch via API"}
+                      </Button>
                     </Flex>
                   );
                 })()}
@@ -640,14 +714,34 @@ export const SystemPromptPage = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {skillsTable.map((skill) => (
-                      <tr key={skill.id} style={{ borderBottom: "1px solid var(--dt-color-border-default)" }}>
-                        <td style={{ padding: "6px 10px", color: "#1496FF", fontWeight: 600 }}>{skill.name}</td>
-                        <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.category ?? "General"}</td>
-                        <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.source}</td>
-                        <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.description.slice(0, 100)}{skill.description.length > 100 ? "…" : ""}</td>
-                      </tr>
-                    ))}
+                    {skillsTable.map((skill) => {
+                      const srcColor = colorFor(skill.source);
+                      return (
+                        <tr key={skill.id} style={{ borderBottom: "1px solid var(--dt-color-border-default)" }}>
+                          <td style={{ padding: "6px 10px", fontWeight: 600 }}>
+                            <Link to={`/skills/${skill.id}`} style={{ color: "#1496FF", textDecoration: "none" }}>
+                              {skill.name}
+                            </Link>
+                          </td>
+                          <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.category ?? "General"}</td>
+                          <td style={{ padding: "4px 10px" }}>
+                            <span style={{
+                              display: "inline-block",
+                              background: `${srcColor}22`,
+                              border: `1px solid ${srcColor}55`,
+                              color: srcColor,
+                              borderRadius: 4,
+                              padding: "2px 8px",
+                              fontSize: 11,
+                              fontWeight: 600,
+                            }}>
+                              {skill.source}
+                            </span>
+                          </td>
+                          <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.description.slice(0, 100)}{skill.description.length > 100 ? "…" : ""}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -668,6 +762,7 @@ export const SystemPromptPage = () => {
             </Text>
             <Button
               variant="default"
+              style={BTN_BORDER}
               onClick={() =>
                 setCollapsedMap(
                   Object.fromEntries(sections.map((s) => [s.id, true]))
@@ -676,10 +771,10 @@ export const SystemPromptPage = () => {
             >
               Collapse all
             </Button>
-            <Button variant="default" onClick={() => setCollapsedMap({})}>
+            <Button variant="default" style={BTN_BORDER} onClick={() => setCollapsedMap({})}>
               Expand all
             </Button>
-            <Button variant="default" onClick={addSection}>
+            <Button variant="default" style={BTN_BORDER} onClick={addSection}>
               + Add Section
             </Button>
           </Flex>
@@ -717,6 +812,7 @@ export const SystemPromptPage = () => {
             <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
               <Button
                 variant="default"
+                style={BTN_BORDER}
                 onClick={() => setPreviewMode((m) => m === "rendered" ? "raw" : "rendered")}
               >
                 {previewMode === "rendered" ? "Raw" : "Rendered"}

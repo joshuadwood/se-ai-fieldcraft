@@ -43,6 +43,7 @@ export const SettingsPage = () => {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [newSource, setNewSource] = useState("");
+  const [showToken, setShowToken] = useState(false);
 
   const [categories, setCategories] = useState<CategoryEntry[]>([]);
   const [categoriesLoading, setCategoriesLoading] = useState(true);
@@ -178,7 +179,7 @@ export const SettingsPage = () => {
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>Version</Text>
-                <Text color="secondary">0.12.0</Text>
+                <Text color="secondary">0.13.0</Text>
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>DT Environment</Text>
@@ -186,6 +187,28 @@ export const SettingsPage = () => {
                   qof78400.apps.dynatrace.com
                 </Text>
               </Flex>
+            </Flex>
+          </Panel>
+
+          <Section title="API Access" />
+          <Panel
+            title="DT Platform API token"
+            subtitle="Used by System Prompt Builder to fetch saved prompts via the Dynatrace Document API."
+            accentColor="#9C67D7"
+          >
+            <Flex gap={8} alignItems="center">
+              <input
+                type={showToken ? "text" : "password"}
+                value={settings.apiToken ?? ""}
+                onChange={(e) =>
+                  setSettings({ ...settings, apiToken: e.target.value || undefined })
+                }
+                placeholder="dt0s01.XXXX…"
+                style={{ ...inputStyle, flex: 1 }}
+              />
+              <Button variant="default" onClick={() => setShowToken((v) => !v)}>
+                {showToken ? "Hide" : "Show"}
+              </Button>
             </Flex>
           </Panel>
 

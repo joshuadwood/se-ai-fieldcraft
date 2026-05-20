@@ -34,6 +34,7 @@ export interface AppSettings {
   customCategories?: string[];
   sourcePaths?: Record<string, string>;
   sectionTemplates?: Record<string, string>;
+  apiToken?: string;
 }
 
 export const PROTECTED_SOURCES = ["Claude Code", "Claude Chat", "Claude Cowork"] as const;
@@ -72,6 +73,7 @@ export function normalizeSettings(settings: Partial<AppSettings> | null | undefi
     sectionTemplates: typeof settings.sectionTemplates === "object" && settings.sectionTemplates !== null
       ? settings.sectionTemplates as Record<string, string>
       : {},
+    apiToken: typeof settings.apiToken === "string" ? settings.apiToken : undefined,
   };
 }
 
