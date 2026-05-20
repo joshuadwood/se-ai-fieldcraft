@@ -1,0 +1,15 @@
+{
+  "$schema": "./.dt-app/app.config.schema.json",
+  "environmentUrl": "https://qof78400.apps.dynatrace.com/",
+  "app": {
+    "name": "SE AI Fieldcraft",
+    "version": "0.12.0",
+    "description": "Catalog Claude skills and build CLAUDE.md system prompts",
+    "id": "my.se.ai.fieldcraft",
+    "scopes": [
+      { "name": "document:documents:read", "comment": "Read persisted skills and prompt history" },
+      { "name": "document:documents:write", "comment": "Persist uploaded skills and saved prompts" },
+      { "name": "document:documents:delete", "comment": "Remove skills and prompts on user action" }
+    ]
+  }
+}

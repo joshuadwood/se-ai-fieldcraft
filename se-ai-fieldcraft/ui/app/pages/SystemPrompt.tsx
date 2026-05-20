@@ -1,0 +1,762 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "@dynatrace/strato-components/buttons";
+import { Flex } from "@dynatrace/strato-components/layouts";
+import { Text } from "@dynatrace/strato-components/typography";
+import { PageTitle } from "../components/PageTitle";
+import { Markdown, ProgressBar } from "@dynatrace/strato-components/content";
+import {
+  listSkills,
+  loadPrompts,
+  loadSettings,
+  savePrompts,
+  saveSettings,
+  type AppSettings,
+  type PromptEntry,
+  type Section as PromptSection,
+  type Skill,
+} from "../../lib/storage";
+import { STARTER_SECTIONS } from "../../lib/starterPrompt";
+import { Section } from "../components/Section";
+import { Panel } from "../components/Panel";
+
+const SS_KEY = "se-ai-fieldcraft:system-prompt";
+
+function uid() {
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function assembleMd(sections: PromptSection[]): string {
+  return sections
+    .filter((s) => s.name.trim() || s.content.trim())
+    .map((s) => {
+      const name = s.name.trim();
+      const content = s.content.trim();
+      return name ? `## ${name}\n\n${content}` : content;
+    })
+    .join("\n\n");
+}
+
+const HEADER_ORANGE = "rgba(255, 159, 64, 0.16)";
+
+function MarkdownToolbar({
+  onInsert,
+}: {
+  onInsert: (before: string, after?: string) => void;
+}) {
+  const tools = [
+    { label: "B", title: "Bold", before: "**", after: "**" },
+    { label: "I", title: "Italic", before: "_", after: "_" },
+    { label: "`", title: "Inline code", before: "`", after: "`" },
+    { label: "```", title: "Code block", before: "```\n", after: "\n```" },
+    { label: "H1", title: "Heading 1", before: "# " },
+    { label: "H2", title: "Heading 2", before: "## " },
+    { label: "H3", title: "Heading 3", before: "### " },
+    { label: "•", title: "Bullet list", before: "- " },
+  ];
+
+  return (
+    <Flex gap={4} flexWrap="wrap" style={{ marginBottom: 4 }}>
+      {tools.map((t) => (
+        <button
+          key={t.label}
+          title={t.title}
+          onClick={() => onInsert(t.before, t.after)}
+          style={{
+            background: "var(--dt-color-background-base-default)",
+            border: "1px solid var(--dt-color-border-default)",
+            color: "var(--dt-color-text-primary)",
+            borderRadius: 4,
+            padding: "2px 10px",
+            fontSize: 12,
+            fontFamily: "monospace",
+            cursor: "pointer",
+            fontWeight: t.label === "B" ? 700 : 400,
+            fontStyle: t.label === "I" ? "italic" : undefined,
+          }}
+        >
+          {t.label}
+        </button>
+      ))}
+    </Flex>
+  );
+}
+
+interface SectionEditorProps {
+  section: PromptSection;
+  collapsed: boolean;
+  isDragging: boolean;
+  dropIndicator: "above" | "below" | null;
+  onChange: (updated: PromptSection) => void;
+  onRemove: () => void;
+  onToggleCollapsed: () => void;
+  onInsertAbove: () => void;
+  onInsertBelow: () => void;
+  onPersist: () => void;
+  onDragStart: (e: React.DragEvent) => void;
+  onDragEnd: () => void;
+  onDragOver: (e: React.DragEvent) => void;
+  onDragLeave: () => void;
+  onDrop: (e: React.DragEvent) => void;
+}
+
+function SectionEditor({
+  section,
+  collapsed,
+  isDragging,
+  dropIndicator,
+  onChange,
+  onRemove,
+  onToggleCollapsed,
+  onInsertAbove,
+  onInsertBelow,
+  onPersist,
+  onDragStart,
+  onDragEnd,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+}: SectionEditorProps) {
+  const taRef = useRef<HTMLTextAreaElement>(null);
+
+  const handleInsert = (before: string, after = "") => {
+    const ta = taRef.current;
+    if (!ta) return;
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    const selected = ta.value.slice(start, end);
+    const replacement = before + selected + after;
+    const next = ta.value.slice(0, start) + replacement + ta.value.slice(end);
+    onChange({ ...section, content: next });
+    setTimeout(() => {
+      ta.focus();
+      ta.setSelectionRange(
+        start + before.length,
+        start + before.length + selected.length
+      );
+    }, 0);
+  };
+
+  return (
+    <div
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      style={{
+        background: "var(--dt-color-background-container-default)",
+        border: "1px solid var(--dt-color-border-default)",
+        borderTop:
+          dropIndicator === "above"
+            ? "3px solid #BEDF2A"
+            : "2px solid #1496FF",
+        borderBottom:
+          dropIndicator === "below"
+            ? "3px solid #BEDF2A"
+            : "1px solid var(--dt-color-border-default)",
+        borderRadius: 6,
+        opacity: isDragging ? 0.4 : 1,
+        transition: "opacity 80ms, border-color 80ms",
+      }}
+    >
+      <div
+        draggable
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+        style={{
+          background: HEADER_ORANGE,
+          padding: "10px 16px",
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          cursor: "grab",
+          borderTopLeftRadius: 4,
+          borderTopRightRadius: 4,
+          borderBottom: "1px solid var(--dt-color-border-default)",
+          userSelect: "none",
+        }}
+        title="Drag to reorder"
+      >
+        <span
+          aria-hidden
+          style={{
+            color: "var(--dt-color-text-secondary)",
+            fontSize: 14,
+            letterSpacing: -2,
+            fontFamily: "monospace",
+            lineHeight: 1,
+          }}
+        >
+          ⋮⋮
+        </span>
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleCollapsed();
+          }}
+          title={collapsed ? "Expand" : "Collapse"}
+          style={{
+            background: "transparent",
+            border: "none",
+            color: "var(--dt-color-text-primary)",
+            cursor: "pointer",
+            fontSize: 12,
+            padding: 0,
+            width: 18,
+            textAlign: "center",
+          }}
+        >
+          {collapsed ? "▶" : "▼"}
+        </button>
+        <span
+          style={{
+            color: "#1496FF",
+            fontSize: 13,
+            fontWeight: 700,
+            letterSpacing: 1,
+            textTransform: "uppercase",
+            flex: 1,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          }}
+        >
+          {section.name || "Preamble (no heading)"}
+        </span>
+        {section.name.trim() && (
+          <Button variant="default" onClick={onPersist} title="Save as template">
+            Persist
+          </Button>
+        )}
+        <Button variant="default" onClick={onInsertAbove}>
+          + Above
+        </Button>
+        <Button variant="default" onClick={onInsertBelow}>
+          + Below
+        </Button>
+        <Button variant="emphasized" color="critical" onClick={onRemove}>
+          Remove
+        </Button>
+      </div>
+
+      {!collapsed && (
+        <Flex flexDirection="column" gap={8} style={{ padding: 16 }}>
+          <input
+            value={section.name}
+            onChange={(e) => onChange({ ...section, name: e.target.value })}
+            placeholder="Section name (e.g. Goal). Leave empty for a headerless preamble."
+            style={{
+              background: "var(--dt-color-background-input-default)",
+              border: "1px solid var(--dt-color-border-default)",
+              borderRadius: 4,
+              color: "var(--dt-color-text-primary)",
+              padding: "6px 10px",
+              fontSize: 14,
+              fontWeight: 600,
+            }}
+          />
+          <MarkdownToolbar onInsert={handleInsert} />
+          <textarea
+            ref={taRef}
+            value={section.content}
+            onChange={(e) => onChange({ ...section, content: e.target.value })}
+            placeholder="Section content…"
+            rows={8}
+            style={{
+              width: "100%",
+              background: "var(--dt-color-background-base-default)",
+              border: "1px solid #1496FF",
+              borderRadius: 4,
+              color: "var(--dt-color-text-primary)",
+              padding: "8px 10px",
+              fontSize: 13,
+              fontFamily: "monospace",
+              resize: "vertical",
+              boxSizing: "border-box",
+            }}
+          />
+        </Flex>
+      )}
+    </div>
+  );
+}
+
+export const SystemPromptPage = () => {
+  const [sections, setSections] = useState<PromptSection[]>([
+    { id: uid(), name: "Goal", content: "" },
+  ]);
+  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
+  const [history, setHistory] = useState<PromptEntry[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [promptName, setPromptName] = useState("");
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyIndex, setHistoryIndex] = useState(0);
+  const [showSkillsTable, setShowSkillsTable] = useState(false);
+  const [skillsTable, setSkillsTable] = useState<Skill[]>([]);
+  const [skillsTableLoading, setSkillsTableLoading] = useState(false);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const [dropPosition, setDropPosition] = useState<"above" | "below" | null>(null);
+  const [previewMode, setPreviewMode] = useState<"rendered" | "raw">("rendered");
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const sessionRestored = useRef(false);
+
+  // Restore state from sessionStorage on mount (before API loads)
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(SS_KEY);
+      if (saved) {
+        const { sections: s, promptName: n } = JSON.parse(saved) as {
+          sections: PromptSection[];
+          promptName: string;
+        };
+        if (Array.isArray(s) && s.length > 0) setSections(s);
+        if (typeof n === "string") setPromptName(n);
+      }
+    } catch {}
+    sessionRestored.current = true;
+  }, []);
+
+  // Persist state to sessionStorage on every change (after initial restore)
+  useEffect(() => {
+    if (!sessionRestored.current) return;
+    try {
+      sessionStorage.setItem(SS_KEY, JSON.stringify({ sections, promptName }));
+    } catch {}
+  }, [sections, promptName]);
+
+  useEffect(() => {
+    loadPrompts()
+      .then(setHistory)
+      .catch((e) => console.error("[SystemPrompt] load history:", e))
+      .finally(() => setLoadingHistory(false));
+
+    loadSettings()
+      .then(setSettings)
+      .catch((e) => console.error("[SystemPrompt] load settings:", e));
+  }, []);
+
+  const addSection = () =>
+    setSections((prev) => [...prev, { id: uid(), name: "", content: "" }]);
+
+  const insertSectionAt = (index: number) => {
+    const newSection: PromptSection = { id: uid(), name: "", content: "" };
+    setSections((prev) => {
+      const next = [...prev];
+      next.splice(index, 0, newSection);
+      return next;
+    });
+  };
+
+  const updateSection = (updated: PromptSection) => {
+    setSections((prev) =>
+      prev.map((s) => {
+        if (s.id !== updated.id) return s;
+        // Pre-fill content from template when name changes and content is empty
+        if (
+          updated.name !== s.name &&
+          !updated.content.trim() &&
+          settings?.sectionTemplates
+        ) {
+          const key = Object.keys(settings.sectionTemplates).find(
+            (k) => k.toLowerCase() === updated.name.toLowerCase()
+          );
+          if (key) {
+            return { ...updated, content: settings.sectionTemplates![key] };
+          }
+        }
+        return updated;
+      })
+    );
+  };
+
+  const removeSection = (id: string) =>
+    setSections((prev) => prev.filter((s) => s.id !== id));
+
+  const toggleCollapsed = (id: string) =>
+    setCollapsedMap((prev) => ({ ...prev, [id]: !prev[id] }));
+
+  const persistSection = useCallback(
+    async (section: PromptSection) => {
+      if (!section.name.trim()) return;
+      try {
+        const s = await loadSettings();
+        const updated = {
+          ...s,
+          sectionTemplates: {
+            ...(s.sectionTemplates ?? {}),
+            [section.name]: section.content,
+          },
+        };
+        await saveSettings(updated);
+        setSettings(updated);
+      } catch (e) {
+        console.error("[SystemPrompt] persist section:", e);
+      }
+    },
+    []
+  );
+
+  const handleDragStart = (id: string) => (e: React.DragEvent) => {
+    setDraggedId(id);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", id);
+  };
+
+  const handleDragEnd = () => {
+    setDraggedId(null);
+    setDropTargetId(null);
+    setDropPosition(null);
+  };
+
+  const handleDragOver = (id: string) => (e: React.DragEvent) => {
+    if (!draggedId || draggedId === id) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const midpoint = rect.top + rect.height / 2;
+    const position: "above" | "below" = e.clientY < midpoint ? "above" : "below";
+    setDropTargetId(id);
+    setDropPosition(position);
+  };
+
+  const handleDragLeave = (id: string) => () => {
+    if (dropTargetId === id) {
+      setDropTargetId(null);
+      setDropPosition(null);
+    }
+  };
+
+  const handleDrop = (id: string) => (e: React.DragEvent) => {
+    e.preventDefault();
+    const sourceId = draggedId;
+    const targetId = id;
+    const position = dropPosition;
+    setDraggedId(null);
+    setDropTargetId(null);
+    setDropPosition(null);
+    if (!sourceId || sourceId === targetId || !position) return;
+
+    setSections((prev) => {
+      const sourceIndex = prev.findIndex((s) => s.id === sourceId);
+      if (sourceIndex < 0) return prev;
+      const without = prev.filter((s) => s.id !== sourceId);
+      const targetIndex = without.findIndex((s) => s.id === targetId);
+      if (targetIndex < 0) return prev;
+      const insertAt = position === "above" ? targetIndex : targetIndex + 1;
+      const next = [...without];
+      next.splice(insertAt, 0, prev[sourceIndex]);
+      return next;
+    });
+  };
+
+  const saveToHistory = useCallback(async () => {
+    const entry: PromptEntry = {
+      id: uid(),
+      name: promptName.trim() || `Prompt ${new Date().toLocaleString()}`,
+      sections,
+      createdAt: new Date().toISOString(),
+    };
+    const updated = [entry, ...history].slice(0, 50);
+    setSaving(true);
+    try {
+      await savePrompts(updated);
+      setHistory(updated);
+      setError(null);
+    } catch (e) {
+      setError(`Save failed: ${String(e)}`);
+      console.error("[SystemPrompt] save:", e);
+    } finally {
+      setSaving(false);
+    }
+  }, [sections, promptName, history]);
+
+  const loadFromHistory = (entry: PromptEntry) => {
+    setSections(entry.sections.map((s) => ({ ...s, id: uid() })));
+    setCollapsedMap({});
+    setPromptName(entry.name);
+    setShowHistory(false);
+  };
+
+  const deleteFromHistory = useCallback(
+    async (id: string) => {
+      const updated = history.filter((h) => h.id !== id);
+      try {
+        await savePrompts(updated);
+        setHistory(updated);
+      } catch (e) {
+        console.error("[SystemPrompt] delete history:", e);
+      }
+    },
+    [history]
+  );
+
+  const downloadClaudeMd = () => {
+    const md = assembleMd(sections);
+    const blob = new Blob([md], { type: "text/markdown" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "CLAUDE.md";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const previewMd = assembleMd(sections);
+
+  return (
+    <Flex flexDirection="column" padding={24} gap={20}>
+      <PageTitle title="System Prompt Builder" />
+
+      {promptName && (
+        <Text
+          style={{
+            fontSize: 15,
+            color: "#9C67D7",
+            fontWeight: 600,
+            marginTop: -12,
+            letterSpacing: 0.3,
+          }}
+        >
+          {promptName}
+        </Text>
+      )}
+
+      <Section title="Prompt Metadata" />
+      <Panel title="Prompt details" accentColor="#1496FF">
+        <Flex alignItems="flex-end" gap={12} flexWrap="wrap">
+          <Flex flexDirection="column" gap={4} style={{ flex: 1, minWidth: 240 }}>
+            <Text style={{ fontSize: 12, fontWeight: 600 }}>Prompt name</Text>
+            <input
+              value={promptName}
+              onChange={(e) => setPromptName(e.target.value)}
+              placeholder="Optional name"
+              style={{
+                background: "var(--dt-color-background-input-default)",
+                border: "1px solid var(--dt-color-border-default)",
+                borderRadius: 4,
+                color: "var(--dt-color-text-primary)",
+                padding: "6px 10px",
+                fontSize: 14,
+                height: 36,
+              }}
+            />
+          </Flex>
+          <Button
+            variant="default"
+            onClick={() => {
+              setSections(STARTER_SECTIONS.map((s) => ({ ...s, id: `${s.id}-${Date.now()}` })));
+              setCollapsedMap({});
+            }}
+          >
+            Load Starter CLAUDE.md
+          </Button>
+          <Button variant="emphasized" onClick={() => setShowHistory((v) => !v)}>
+            {showHistory ? "Hide History" : "Load from History"}
+          </Button>
+          <Button variant="accent" onClick={saveToHistory} disabled={saving}>
+            Save to History
+          </Button>
+          <Button
+            variant="default"
+            onClick={async () => {
+              setShowSkillsTable((v) => !v);
+              if (!showSkillsTable && skillsTable.length === 0) {
+                setSkillsTableLoading(true);
+                try {
+                  const skills = await listSkills();
+                  setSkillsTable(skills);
+                } catch (e) {
+                  console.error("[SystemPrompt] load skills:", e);
+                } finally {
+                  setSkillsTableLoading(false);
+                }
+              }
+            }}
+          >
+            {showSkillsTable ? "Hide Skills" : "View Skills"}
+          </Button>
+          <Button variant="accent" onClick={downloadClaudeMd}>
+            Download CLAUDE.md
+          </Button>
+        </Flex>
+
+        {/* History carousel — last 5 prompts */}
+        {showHistory && (
+          <div style={{ marginTop: 8, borderTop: "1px solid var(--dt-color-border-default)", paddingTop: 12 }}>
+            {loadingHistory ? (
+              <ProgressBar aria-label="Loading history…" />
+            ) : history.length === 0 ? (
+              <Text color="secondary" style={{ fontSize: 13 }}>No saved prompts yet.</Text>
+            ) : (
+              <Flex flexDirection="column" gap={8}>
+                {(() => {
+                  const slice = history.slice(0, 5);
+                  const idx = Math.min(historyIndex, slice.length - 1);
+                  const entry = slice[idx];
+                  return (
+                    <Flex alignItems="center" gap={12}>
+                      <button
+                        onClick={() => setHistoryIndex((i) => Math.max(0, i - 1))}
+                        disabled={idx === 0}
+                        style={{ background: "none", border: "1px solid var(--dt-color-border-default)", borderRadius: 4, color: "var(--dt-color-text-primary)", cursor: idx === 0 ? "default" : "pointer", padding: "4px 10px", opacity: idx === 0 ? 0.3 : 1 }}
+                      >◀</button>
+                      <Flex flexDirection="column" style={{ flex: 1 }}>
+                        <Text style={{ fontWeight: 600, fontSize: 13 }}>{entry.name}</Text>
+                        <Text color="secondary" style={{ fontSize: 11 }}>
+                          {new Date(entry.createdAt).toLocaleString()} · {entry.sections.length} section{entry.sections.length !== 1 ? "s" : ""} · {idx + 1} of {slice.length}
+                        </Text>
+                      </Flex>
+                      <button
+                        onClick={() => setHistoryIndex((i) => Math.min(slice.length - 1, i + 1))}
+                        disabled={idx === slice.length - 1}
+                        style={{ background: "none", border: "1px solid var(--dt-color-border-default)", borderRadius: 4, color: "var(--dt-color-text-primary)", cursor: idx === slice.length - 1 ? "default" : "pointer", padding: "4px 10px", opacity: idx === slice.length - 1 ? 0.3 : 1 }}
+                      >▶</button>
+                      <Button variant="emphasized" onClick={() => loadFromHistory(entry)}>Load</Button>
+                      <Button variant="emphasized" color="critical" onClick={() => deleteFromHistory(entry.id)}>Delete</Button>
+                    </Flex>
+                  );
+                })()}
+              </Flex>
+            )}
+          </div>
+        )}
+
+        {/* Skills reference table */}
+        {showSkillsTable && (
+          <div style={{ marginTop: 8, borderTop: "1px solid var(--dt-color-border-default)", paddingTop: 12 }}>
+            {skillsTableLoading ? (
+              <ProgressBar aria-label="Loading skills…" />
+            ) : skillsTable.length === 0 ? (
+              <Text color="secondary" style={{ fontSize: 13 }}>No skills uploaded yet.</Text>
+            ) : (
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                  <thead>
+                    <tr style={{ background: "var(--dt-color-background-base-default)" }}>
+                      {["Name", "Category", "Source", "Description"].map((h) => (
+                        <th key={h} style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10 }}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {skillsTable.map((skill) => (
+                      <tr key={skill.id} style={{ borderBottom: "1px solid var(--dt-color-border-default)" }}>
+                        <td style={{ padding: "6px 10px", color: "#1496FF", fontWeight: 600 }}>{skill.name}</td>
+                        <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.category ?? "General"}</td>
+                        <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.source}</td>
+                        <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.description.slice(0, 100)}{skill.description.length > 100 ? "…" : ""}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {saving && <ProgressBar aria-label="Saving…" />}
+        {error && <Text color="critical" style={{ fontSize: 13 }}>{error}</Text>}
+      </Panel>
+
+      <Section
+        title="Sections"
+        right={
+          <Flex gap={6} alignItems="center">
+            <Text color="secondary" style={{ fontSize: 11 }}>
+              Drag a header bar to reorder.
+            </Text>
+            <Button
+              variant="default"
+              onClick={() =>
+                setCollapsedMap(
+                  Object.fromEntries(sections.map((s) => [s.id, true]))
+                )
+              }
+            >
+              Collapse all
+            </Button>
+            <Button variant="default" onClick={() => setCollapsedMap({})}>
+              Expand all
+            </Button>
+            <Button variant="default" onClick={addSection}>
+              + Add Section
+            </Button>
+          </Flex>
+        }
+      />
+      <Flex flexDirection="column" gap={12}>
+        {sections.map((section, index) => (
+          <SectionEditor
+            key={section.id}
+            section={section}
+            collapsed={!!collapsedMap[section.id]}
+            isDragging={draggedId === section.id}
+            dropIndicator={
+              dropTargetId === section.id ? dropPosition : null
+            }
+            onChange={updateSection}
+            onRemove={() => removeSection(section.id)}
+            onToggleCollapsed={() => toggleCollapsed(section.id)}
+            onInsertAbove={() => insertSectionAt(index)}
+            onInsertBelow={() => insertSectionAt(index + 1)}
+            onPersist={() => persistSection(section)}
+            onDragStart={handleDragStart(section.id)}
+            onDragEnd={handleDragEnd}
+            onDragOver={handleDragOver(section.id)}
+            onDragLeave={handleDragLeave(section.id)}
+            onDrop={handleDrop(section.id)}
+          />
+        ))}
+      </Flex>
+
+      {previewMd.trim() && (
+        <>
+          <Section title="Preview" />
+          <Panel title="CLAUDE.md preview" accentColor="#73BE28">
+            <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+              <Button
+                variant="default"
+                onClick={() => setPreviewMode((m) => m === "rendered" ? "raw" : "rendered")}
+              >
+                {previewMode === "rendered" ? "Raw" : "Rendered"}
+              </Button>
+            </div>
+            {previewMode === "rendered" ? (
+              <div
+                style={{
+                  background: "var(--dt-color-background-base-default)",
+                  border: "1px solid var(--dt-color-border-default)",
+                  borderRadius: 4,
+                  padding: 12,
+                  maxHeight: 400,
+                  overflow: "auto",
+                }}
+              >
+                <Markdown>{previewMd}</Markdown>
+              </div>
+            ) : (
+              <pre
+                style={{
+                  fontFamily: "monospace",
+                  fontSize: 12,
+                  color: "var(--dt-color-text-primary)",
+                  whiteSpace: "pre-wrap",
+                  margin: 0,
+                  background: "var(--dt-color-background-base-default)",
+                  border: "1px solid var(--dt-color-border-default)",
+                  borderRadius: 4,
+                  padding: 12,
+                  maxHeight: 400,
+                  overflow: "auto",
+                }}
+              >
+                {previewMd}
+              </pre>
+            )}
+          </Panel>
+        </>
+      )}
+    </Flex>
+  );
+};
