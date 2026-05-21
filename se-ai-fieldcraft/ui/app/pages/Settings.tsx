@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { downloadOpenApiSpec, SKILL_API_SPEC } from "../../lib/openApiSpec";
 import { Button } from "@dynatrace/strato-components/buttons";
 import { Flex } from "@dynatrace/strato-components/layouts";
 import { Text } from "@dynatrace/strato-components/typography";
@@ -35,6 +36,159 @@ const inputStyle: React.CSSProperties = {
   fontSize: 14,
   height: 36,
 };
+
+const codeStyle: React.CSSProperties = {
+  background: "var(--dt-color-background-base-default)",
+  border: "1px solid var(--dt-color-border-default)",
+  borderRadius: 4,
+  padding: "10px 14px",
+  fontSize: 12,
+  fontFamily: "monospace",
+  color: "var(--dt-color-text-primary)",
+  whiteSpace: "pre",
+  overflowX: "auto",
+};
+
+function ApiReferencePanel({ tenantHost }: { tenantHost: string }) {
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const paths = SKILL_API_SPEC.paths as Record<string, Record<string, { summary: string; description?: string }>>;
+  const sampleCurl = `# Step 1: Build a skill JSON file (skill.json)
+# See schema below for all required fields.
+
+curl -X POST "https://${tenantHost}/platform/document/v1/documents" \\
+  -H "Authorization: Api-Token <your-platform-token>" \\
+  -F 'metadata={"name":"my-skill","type":"se-ai-fieldcraft-skill","description":"Short description"}' \\
+  -F 'content=@skill.json;type=application/json'`;
+
+  const schemaProps = SKILL_API_SPEC.components.schemas.Skill.properties as Record<
+    string,
+    { type: string; description?: string; format?: string }
+  >;
+
+  return (
+    <Panel
+      title="Skill Submission API"
+      subtitle="OpenAPI spec for programmatically submitting SKILL.md files to this app."
+      accentColor="#BEDF2A"
+    >
+      <Flex flexDirection="column" gap={12}>
+        <Flex gap={8} alignItems="center" flexWrap="wrap">
+          <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>
+            Base URL: <span style={{ fontFamily: "monospace", color: "var(--dt-color-text-primary)" }}>
+              https://{tenantHost}
+            </span>
+          </Text>
+          <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>
+            Auth: <span style={{ fontFamily: "monospace", color: "#BEDF2A" }}>Api-Token</span>
+          </Text>
+          <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>
+            Doc type: <span style={{ fontFamily: "monospace", color: "#1496FF" }}>se-ai-fieldcraft-skill</span>
+          </Text>
+          <Button variant="accent" onClick={() => downloadOpenApiSpec(tenantHost.split(".")[0])}>
+            Download OpenAPI Spec
+          </Button>
+        </Flex>
+
+        {/* Endpoints */}
+        <Flex flexDirection="column" gap={4}>
+          {Object.entries(paths).map(([path, methods]) =>
+            Object.entries(methods).map(([method, op]) => {
+              const key = `${method}:${path}`;
+              const isOpen = expanded === key;
+              const methodColor: Record<string, string> = {
+                get: "#1496FF", post: "#73BE28", put: "#BEDF2A", delete: "#FF6B6B",
+              };
+              return (
+                <div
+                  key={key}
+                  style={{
+                    border: "1px solid var(--dt-color-border-default)",
+                    borderRadius: 4,
+                    overflow: "hidden",
+                  }}
+                >
+                  <button
+                    onClick={() => setExpanded(isOpen ? null : key)}
+                    style={{
+                      width: "100%",
+                      background: "var(--dt-color-background-base-default)",
+                      border: "none",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      padding: "8px 12px",
+                      textAlign: "left",
+                    }}
+                  >
+                    <span style={{
+                      fontFamily: "monospace",
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: methodColor[method] ?? "#BEDF2A",
+                      textTransform: "uppercase",
+                      minWidth: 40,
+                    }}>
+                      {method}
+                    </span>
+                    <span style={{ fontFamily: "monospace", fontSize: 12, color: "var(--dt-color-text-primary)", flex: 1 }}>
+                      {path}
+                    </span>
+                    <span style={{ fontSize: 11, color: "var(--dt-color-text-secondary)" }}>{op.summary}</span>
+                    <span style={{ fontSize: 10, color: "var(--dt-color-text-secondary)" }}>{isOpen ? "▲" : "▼"}</span>
+                  </button>
+                  {isOpen && op.description && (
+                    <div style={{ padding: "8px 12px", borderTop: "1px solid var(--dt-color-border-default)", background: "var(--dt-color-background-container-default)" }}>
+                      <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>{op.description}</Text>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </Flex>
+
+        {/* Sample curl */}
+        <Flex flexDirection="column" gap={4}>
+          <Text style={{ fontSize: 12, fontWeight: 600 }}>Submit a skill — example</Text>
+          <pre style={codeStyle}>{sampleCurl}</pre>
+        </Flex>
+
+        {/* Skill schema */}
+        <Flex flexDirection="column" gap={4}>
+          <button
+            onClick={() => setExpanded((v) => v === "schema" ? null : "schema")}
+            style={{ background: "none", border: "none", cursor: "pointer", textAlign: "left", padding: 0 }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: 600, color: "#1496FF" }}>
+              {expanded === "schema" ? "▼" : "▶"} Skill JSON Schema
+            </Text>
+          </button>
+          {expanded === "schema" && (
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
+              <thead>
+                <tr>
+                  {["Field", "Type", "Description"].map((h) => (
+                    <th key={h} style={{ textAlign: "left", padding: "4px 8px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500 }}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(schemaProps).map(([field, def]) => (
+                  <tr key={field} style={{ borderBottom: "1px solid var(--dt-color-border-default)" }}>
+                    <td style={{ padding: "3px 8px", fontFamily: "monospace", color: "#1496FF" }}>{field}</td>
+                    <td style={{ padding: "3px 8px", fontFamily: "monospace", color: "#BEDF2A" }}>{def.type}{def.format ? ` (${def.format})` : ""}</td>
+                    <td style={{ padding: "3px 8px", color: "var(--dt-color-text-secondary)" }}>{def.description ?? ""}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Flex>
+      </Flex>
+    </Panel>
+  );
+}
 
 export const SettingsPage = () => {
   const [settings, setSettings] = useState<AppSettings>(defaultSettings());
@@ -179,7 +333,7 @@ export const SettingsPage = () => {
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>Version</Text>
-                <Text color="secondary">0.13.0</Text>
+                <Text color="secondary">0.14.0</Text>
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>DT Environment</Text>
@@ -211,6 +365,9 @@ export const SettingsPage = () => {
               </Button>
             </Flex>
           </Panel>
+
+          <Section title="API Reference" />
+          <ApiReferencePanel tenantHost="qof78400.apps.dynatrace.com" />
 
           <Section title="Upload Defaults" />
           <Panel

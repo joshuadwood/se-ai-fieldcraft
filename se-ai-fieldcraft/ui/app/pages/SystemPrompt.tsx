@@ -317,6 +317,8 @@ export const SystemPromptPage = () => {
   const [showSkillsTable, setShowSkillsTable] = useState(false);
   const [skillsTable, setSkillsTable] = useState<Skill[]>([]);
   const [skillsTableLoading, setSkillsTableLoading] = useState(false);
+  const [tableSort, setTableSort] = useState<"none" | "asc" | "desc">("none");
+  const [addedSkillId, setAddedSkillId] = useState<string | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [dropPosition, setDropPosition] = useState<"above" | "below" | null>(null);
@@ -420,6 +422,23 @@ export const SystemPromptPage = () => {
     },
     []
   );
+
+  const addSkillToSection = (skill: Skill) => {
+    const skillPath = settings?.sourcePaths?.[skill.source] ?? "";
+    const pathPart = skillPath ? ` located at ${skillPath}` : "";
+    const line = `- Consider using /${skill.name}${pathPart} to assist.`;
+    setSections((prev) => {
+      const tasksIdx = prev.findIndex((s) => s.name.toLowerCase() === "tasks");
+      if (tasksIdx >= 0) {
+        const existing = prev[tasksIdx];
+        const newContent = existing.content ? `${existing.content}\n${line}` : line;
+        return prev.map((s, i) => i === tasksIdx ? { ...s, content: newContent } : s);
+      }
+      return [...prev, { id: uid(), name: "Tasks", content: line }];
+    });
+    setAddedSkillId(skill.id);
+    setTimeout(() => setAddedSkillId(null), 1500);
+  };
 
   const fetchClaudeMdFromApi = async () => {
     if (!settings?.apiToken) {
@@ -703,49 +722,85 @@ export const SystemPromptPage = () => {
               <ProgressBar aria-label="Loading skills…" />
             ) : skillsTable.length === 0 ? (
               <Text color="secondary" style={{ fontSize: 13 }}>No skills uploaded yet.</Text>
-            ) : (
-              <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-                  <thead>
-                    <tr style={{ background: "var(--dt-color-background-base-default)" }}>
-                      {["Name", "Category", "Source", "Description"].map((h) => (
-                        <th key={h} style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10 }}>{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {skillsTable.map((skill) => {
-                      const srcColor = colorFor(skill.source);
-                      return (
-                        <tr key={skill.id} style={{ borderBottom: "1px solid var(--dt-color-border-default)" }}>
-                          <td style={{ padding: "6px 10px", fontWeight: 600 }}>
-                            <Link to={`/skills/${skill.id}`} style={{ color: "#1496FF", textDecoration: "none" }}>
-                              {skill.name}
-                            </Link>
-                          </td>
-                          <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.category ?? "General"}</td>
-                          <td style={{ padding: "4px 10px" }}>
-                            <span style={{
-                              display: "inline-block",
-                              background: `${srcColor}22`,
-                              border: `1px solid ${srcColor}55`,
-                              color: srcColor,
-                              borderRadius: 4,
-                              padding: "2px 8px",
-                              fontSize: 11,
-                              fontWeight: 600,
-                            }}>
-                              {skill.source}
-                            </span>
-                          </td>
-                          <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.description.slice(0, 100)}{skill.description.length > 100 ? "…" : ""}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
+            ) : (() => {
+              const sortedSkills = tableSort === "none"
+                ? skillsTable
+                : [...skillsTable].sort((a, b) => {
+                    const ca = (a.category ?? "General").toLowerCase();
+                    const cb = (b.category ?? "General").toLowerCase();
+                    return tableSort === "asc" ? ca.localeCompare(cb) : cb.localeCompare(ca);
+                  });
+              return (
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                    <thead>
+                      <tr style={{ background: "var(--dt-color-background-base-default)" }}>
+                        <th style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10 }}>Name</th>
+                        <th
+                          style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10, cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
+                          onClick={() => setTableSort((s) => s === "none" ? "asc" : s === "asc" ? "desc" : "none")}
+                          title="Click to sort by category"
+                        >
+                          Category {tableSort === "asc" ? "▲" : tableSort === "desc" ? "▼" : "↕"}
+                        </th>
+                        <th style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10 }}>Source</th>
+                        <th style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10 }}>Description</th>
+                        <th style={{ padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)" }} />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sortedSkills.map((skill) => {
+                        const srcColor = colorFor(skill.source);
+                        const wasAdded = addedSkillId === skill.id;
+                        return (
+                          <tr key={skill.id} style={{ borderBottom: "1px solid var(--dt-color-border-default)" }}>
+                            <td style={{ padding: "6px 10px", fontWeight: 600 }}>
+                              <Link to={`/skills/${skill.id}`} style={{ color: "#1496FF", textDecoration: "none" }}>
+                                {skill.name}
+                              </Link>
+                            </td>
+                            <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.category ?? "General"}</td>
+                            <td style={{ padding: "4px 10px" }}>
+                              <span style={{
+                                display: "inline-block",
+                                background: `${srcColor}22`,
+                                border: `1px solid ${srcColor}55`,
+                                color: srcColor,
+                                borderRadius: 4,
+                                padding: "2px 8px",
+                                fontSize: 11,
+                                fontWeight: 600,
+                              }}>
+                                {skill.source}
+                              </span>
+                            </td>
+                            <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.description.slice(0, 100)}{skill.description.length > 100 ? "…" : ""}</td>
+                            <td style={{ padding: "4px 10px", whiteSpace: "nowrap" }}>
+                              <button
+                                onClick={() => addSkillToSection(skill)}
+                                title="Add to Tasks section"
+                                style={{
+                                  background: wasAdded ? "#73BE2822" : "var(--dt-color-background-base-default)",
+                                  border: `1px solid ${wasAdded ? "#73BE28" : "var(--dt-color-border-default)"}`,
+                                  color: wasAdded ? "#73BE28" : "var(--dt-color-text-secondary)",
+                                  borderRadius: 4,
+                                  padding: "2px 8px",
+                                  fontSize: 11,
+                                  cursor: "pointer",
+                                  transition: "all 200ms",
+                                }}
+                              >
+                                {wasAdded ? "✓ Added" : "+ Add"}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
           </div>
         )}
 
