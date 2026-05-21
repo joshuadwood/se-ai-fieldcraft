@@ -9,13 +9,16 @@ import { ProgressBar } from "@dynatrace/strato-components/content";
 import {
   defaultSettings,
   listSkills,
+  loadAnthropicKey,
   loadSettings,
   normalizeSettings,
   patchSkill,
   PROTECTED_SOURCES,
+  saveAnthropicKey,
   saveSettings,
   type AppSettings,
 } from "../../lib/storage";
+import { ANTHROPIC_MODELS, DEFAULT_ANTHROPIC_MODEL } from "../../lib/anthropicEnrich";
 import { Section } from "../components/Section";
 import { Panel, Badge } from "../components/Panel";
 
@@ -198,6 +201,9 @@ export const SettingsPage = () => {
   const [error, setError] = useState<string | null>(null);
   const [newSource, setNewSource] = useState("");
   const [showToken, setShowToken] = useState(false);
+  const [anthropicKey, setAnthropicKey] = useState("");
+  const [showAnthropicKey, setShowAnthropicKey] = useState(false);
+  const [savingAnthropicKey, setSavingAnthropicKey] = useState(false);
 
   const [categories, setCategories] = useState<CategoryEntry[]>([]);
   const [categoriesLoading, setCategoriesLoading] = useState(true);
@@ -208,6 +214,10 @@ export const SettingsPage = () => {
       .then(setSettings)
       .catch((e) => console.error("[Settings] load:", e))
       .finally(() => setLoading(false));
+
+    loadAnthropicKey()
+      .then((k) => setAnthropicKey(k ?? ""))
+      .catch((e) => console.error("[Settings] anthropic key load:", e));
 
     Promise.all([listSkills(), loadSettings()])
       .then(([skills, s]) => {
@@ -333,7 +343,7 @@ export const SettingsPage = () => {
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>Version</Text>
-                <Text color="secondary">0.14.0</Text>
+                <Text color="secondary">0.15.0</Text>
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>DT Environment</Text>
@@ -363,6 +373,65 @@ export const SettingsPage = () => {
               <Button variant="default" onClick={() => setShowToken((v) => !v)}>
                 {showToken ? "Hide" : "Show"}
               </Button>
+            </Flex>
+          </Panel>
+
+          <Section title="Anthropic Integration" />
+          <Panel
+            title="Anthropic API credentials"
+            subtitle="Used at ingest time to enrich skills with context triggers and dependency analysis. Stored as a dedicated DT document, separate from general settings."
+            accentColor="#9C67D7"
+          >
+            <Flex flexDirection="column" gap={12}>
+              <Flex flexDirection="column" gap={4}>
+                <Text style={{ fontSize: 12, fontWeight: 600 }}>API key</Text>
+                <Flex gap={8} alignItems="center">
+                  <input
+                    type={showAnthropicKey ? "text" : "password"}
+                    value={anthropicKey}
+                    onChange={(e) => setAnthropicKey(e.target.value)}
+                    placeholder="sk-ant-api03-…"
+                    style={{ ...inputStyle, flex: 1 }}
+                  />
+                  <Button variant="default" onClick={() => setShowAnthropicKey((v) => !v)}>
+                    {showAnthropicKey ? "Hide" : "Show"}
+                  </Button>
+                  <Button
+                    variant="accent"
+                    disabled={savingAnthropicKey}
+                    onClick={async () => {
+                      setSavingAnthropicKey(true);
+                      try {
+                        await saveAnthropicKey(anthropicKey.trim());
+                      } catch (e) {
+                        setError(`Failed to save Anthropic key: ${String(e)}`);
+                      } finally {
+                        setSavingAnthropicKey(false);
+                      }
+                    }}
+                  >
+                    {savingAnthropicKey ? "Saving…" : "Save Key"}
+                  </Button>
+                </Flex>
+              </Flex>
+              <Flex flexDirection="column" gap={4} style={{ maxWidth: 360 }}>
+                <Text style={{ fontSize: 12, fontWeight: 600 }}>Model for enrichment</Text>
+                <Select
+                  value={settings.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL}
+                  onChange={(v) => setSettings({ ...settings, anthropicModel: (v as string) ?? DEFAULT_ANTHROPIC_MODEL })}
+                >
+                  <Select.Trigger width="340px" />
+                  <Select.Content width="content">
+                    {ANTHROPIC_MODELS.map((m) => (
+                      <Select.Option key={m.id} value={m.id}>{m.label}</Select.Option>
+                    ))}
+                  </Select.Content>
+                </Select>
+              </Flex>
+              <Text color="secondary" style={{ fontSize: 11 }}>
+                At ingest time: one API call for context triggers, one for dependency analysis.
+                The key is stored in a dedicated DT Document separate from other settings.
+              </Text>
             </Flex>
           </Panel>
 

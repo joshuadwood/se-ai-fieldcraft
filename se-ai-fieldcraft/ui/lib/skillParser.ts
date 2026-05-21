@@ -10,6 +10,29 @@ export interface ParsedSkill {
   content: string;
 }
 
+// ── Ingest-time metadata (no API call) ───────────────────────────────────────
+
+export function computeTokenWeight(content: string): number {
+  // ~4 characters per token — matches GPT/Claude tokenizer approximation
+  return Math.round(content.length / 4);
+}
+
+const TOOL_TARGET_PATTERNS: Array<{ target: string; re: RegExp }> = [
+  { target: "Claude Code",                    re: /claude\s*code/i },
+  { target: "Copilot",                        re: /(?:github\s+)?copilot/i },
+  { target: "Cursor",                         re: /\bcursor\s+(ide|editor|ai)\b|\bcursor\b.*\b(ai|code)\b/i },
+  { target: "MCP",                            re: /\bMCP\b|model\s+context\s+protocol/i },
+  { target: ".github/copilot-instructions",   re: /\.github\/copilot-instructions/i },
+  { target: "Windsurf",                       re: /\bwindsurf\b/i },
+  { target: "Claude.ai",                      re: /claude\.ai/i },
+];
+
+export function scanToolTargets(content: string): string[] {
+  return TOOL_TARGET_PATTERNS
+    .filter(({ re }) => re.test(content))
+    .map(({ target }) => target);
+}
+
 export function isSkillFile(filename: string): boolean {
   const base = (filename.split("/").pop() ?? filename).toLowerCase();
   return base === "skill.md";

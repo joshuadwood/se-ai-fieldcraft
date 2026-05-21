@@ -13,6 +13,12 @@ export interface Skill {
   bodyLineCount: number;
   content: string;
   uploadedAt: string;
+  // Computed at parse time (no API)
+  token_weight?: number;
+  tool_targets?: string[];
+  // Anthropic-enriched at ingest time (one-time API call)
+  context_triggers?: string[];
+  depends_on?: string[];
 }
 
 export interface Section {
@@ -35,6 +41,7 @@ export interface AppSettings {
   sourcePaths?: Record<string, string>;
   sectionTemplates?: Record<string, string>;
   apiToken?: string;
+  anthropicModel?: string;
 }
 
 export const PROTECTED_SOURCES = ["Claude Code", "Claude Chat", "Claude Cowork"] as const;
@@ -74,6 +81,7 @@ export function normalizeSettings(settings: Partial<AppSettings> | null | undefi
       ? settings.sectionTemplates as Record<string, string>
       : {},
     apiToken: typeof settings.apiToken === "string" ? settings.apiToken : undefined,
+    anthropicModel: typeof settings.anthropicModel === "string" ? settings.anthropicModel : undefined,
   };
 }
 
@@ -370,4 +378,22 @@ export async function loadSettings(): Promise<AppSettings> {
 }
 export async function saveSettings(settings: AppSettings): Promise<void> {
   return writeBlob(DOC_NAME_SETTINGS, normalizeSettings(settings));
+}
+
+// ── Anthropic credentials (dedicated doc, separate from settings) ─────────────
+// Stored apart from the settings blob to provide logical credential isolation.
+// The DT Document API enforces the same platform access controls.
+const DOC_NAME_ANTHROPIC = "anthropic-credentials";
+
+export async function loadAnthropicKey(): Promise<string | null> {
+  try {
+    const raw = await readBlob<{ apiKey?: string }>(DOC_NAME_ANTHROPIC, {});
+    return raw.apiKey ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAnthropicKey(apiKey: string): Promise<void> {
+  return writeBlob(DOC_NAME_ANTHROPIC, { apiKey });
 }

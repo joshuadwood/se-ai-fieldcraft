@@ -5,17 +5,24 @@ import { Flex } from "@dynatrace/strato-components/layouts";
 import { Text } from "@dynatrace/strato-components/typography";
 import { Select } from "@dynatrace/strato-components/forms";
 import { ProgressBar } from "@dynatrace/strato-components/content";
-import { isSkillFile, parseSkillFile } from "../../lib/skillParser";
+import { computeTokenWeight, isSkillFile, parseSkillFile, scanToolTargets } from "../../lib/skillParser";
 import {
   debugListAllDocuments,
   deleteSkill,
   listSkills,
+  loadAnthropicKey,
   loadSettings,
   patchSkill,
   saveSkill,
   type AppSettings,
   type Skill,
 } from "../../lib/storage";
+import {
+  DEFAULT_ANTHROPIC_MODEL,
+  enrichContextTriggers,
+  enrichDependsOn,
+  type EnrichConfig,
+} from "../../lib/anthropicEnrich";
 import { Section } from "../components/Section";
 import { Panel, Badge } from "../components/Panel";
 import { Kpi } from "../components/Kpi";
@@ -399,6 +406,7 @@ export const SkillsPage = () => {
   const [saving, setSaving] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [anthropicKey, setAnthropicKey] = useState<string | null>(null);
   const [source, setSource] = useState("Claude Code");
   const [customSource, setCustomSource] = useState("");
   const [filterSource, setFilterSource] = useState<string>("all");
@@ -450,6 +458,12 @@ export const SkillsPage = () => {
         setSource(s.defaultSource);
       })
       .catch((e) => log(`Settings load failed: ${String(e)}`));
+    loadAnthropicKey()
+      .then((k) => {
+        if (k) log("Anthropic API key loaded — enrichment enabled.");
+        setAnthropicKey(k);
+      })
+      .catch((e) => log(`Anthropic key load failed: ${String(e)}`));
     refresh();
   }, [refresh, log]);
 
@@ -506,6 +520,10 @@ export const SkillsPage = () => {
           log(
             `    parsed name="${parsed.name}", desc="${parsed.description.slice(0, 60)}…"`
           );
+          const tokenWeight = computeTokenWeight(text);
+          const toolTargets = scanToolTargets(text);
+          log(`    token_weight=${tokenWeight}, tool_targets=[${toolTargets.join(", ")}]`);
+
           const skill: Skill = {
             id: "",
             name: parsed.name,
@@ -519,11 +537,37 @@ export const SkillsPage = () => {
             bodyLineCount: parsed.bodyLineCount,
             content: parsed.content,
             uploadedAt: new Date().toISOString(),
+            token_weight: tokenWeight,
+            tool_targets: toolTargets,
+            context_triggers: [],
+            depends_on: [],
           };
           log(`    calling saveSkill(${parsed.name})…`);
           const saved = await saveSkill(skill);
           log(`    ✓ saved doc id=${saved.id}`);
           succeeded += 1;
+
+          // Anthropic enrichment (one-time, happens on upload only)
+          if (anthropicKey) {
+            const enrichConfig: EnrichConfig = {
+              apiKey: anthropicKey,
+              model: settings?.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL,
+            };
+            log(`    → enriching "${parsed.name}" with Anthropic (${enrichConfig.model})…`);
+            try {
+              const existingNames = skills
+                .map((s) => s.name)
+                .filter((n) => n !== parsed.name);
+              const [triggers, deps] = await Promise.all([
+                enrichContextTriggers(text, enrichConfig),
+                enrichDependsOn(text, existingNames, enrichConfig),
+              ]);
+              log(`    ✓ enriched: ${triggers.length} trigger(s), ${deps.length} dep(s)`);
+              await patchSkill({ ...saved, context_triggers: triggers, depends_on: deps });
+            } catch (e) {
+              log(`    ⚠ enrichment failed (skill saved without enrichment): ${String(e)}`);
+            }
+          }
         } catch (e) {
           const msg = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
           log(`    ✗ FAILED ${path}: ${msg}`);
@@ -548,7 +592,7 @@ export const SkillsPage = () => {
       }
       await refresh();
     },
-    [source, customSource, pushToast, refresh, log]
+    [source, customSource, pushToast, refresh, log, anthropicKey, settings, skills]
   );
 
   const handleDelete = useCallback(
