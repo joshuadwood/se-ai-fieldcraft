@@ -7,7 +7,7 @@ const NAV_ITEMS = [
   { to: "/settings", label: "Settings" },
 ];
 
-const APP_VERSION = "v0.15.0";
+const APP_VERSION = "v0.15.1";
 
 interface HeaderProps {
   right?: React.ReactNode;
