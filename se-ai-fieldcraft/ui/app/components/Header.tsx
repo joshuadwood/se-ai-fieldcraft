@@ -8,7 +8,7 @@ const NAV_ITEMS = [
   { to: "/settings", label: "Settings" },
 ];
 
-const APP_VERSION = "v0.20.4";
+const APP_VERSION = "v0.21.0";
 
 interface HeaderProps {
   right?: React.ReactNode;
@@ -22,23 +22,34 @@ export const Header: React.FC<HeaderProps> = ({ right }) => {
       style={{
         display: "flex",
         alignItems: "center",
-        gap: 24,
+        gap: 28,
         height: 56,
-        padding: "0 24px",
-        borderBottom: "1px solid var(--dt-color-border-default)",
-        background: "var(--dt-color-background-base-default)",
+        padding: "0 36px",
+        borderBottom: "1px solid var(--border-soft)",
+        background: "var(--bg)",
       }}
     >
-      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-        <span style={{ fontSize: 18, fontWeight: 700, color: "var(--dt-color-text-primary)" }}>
-          SE AI Fieldcraft
+      <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
+        <span
+          style={{
+            width: 24,
+            height: 24,
+            borderRadius: 6,
+            background: "linear-gradient(135deg, var(--dt-purple) 0%, var(--dt-blue) 100%)",
+            display: "inline-block",
+            position: "relative",
+            top: 4,
+          }}
+        />
+        <span style={{ fontSize: 15, fontWeight: 600, color: "var(--fg)", letterSpacing: "-0.005em" }}>
+          SE Fieldcraft
         </span>
-        <span style={{ fontSize: 11, color: "var(--dt-color-text-secondary)" }}>
+        <span style={{ fontSize: 11, color: "var(--fg-mute)", fontFamily: "ui-monospace, 'IBM Plex Mono', monospace" }}>
           {APP_VERSION}
         </span>
       </div>
 
-      <nav style={{ flex: 1, display: "flex", justifyContent: "center", gap: 28 }}>
+      <nav style={{ display: "flex", gap: 4, marginLeft: 12 }}>
         {NAV_ITEMS.map((item) => {
           const isActive = pathname.startsWith(item.to);
           return (
@@ -47,14 +58,14 @@ export const Header: React.FC<HeaderProps> = ({ right }) => {
               to={item.to}
               style={{
                 textDecoration: "none",
-                color: isActive ? "#1496FF" : "var(--dt-color-text-secondary)",
                 fontSize: 13,
-                fontWeight: 500,
-                paddingBottom: 4,
-                borderBottom: isActive
-                  ? "2px solid #9C67D7"
-                  : "2px solid transparent",
-                transition: "color 120ms, border-color 120ms",
+                padding: "8px 14px",
+                borderRadius: 6,
+                color: isActive ? "var(--fg)" : "var(--fg-3)",
+                background: isActive ? "rgba(111, 45, 168, 0.18)" : "transparent",
+                border: isActive ? "1px solid rgba(111, 45, 168, 0.45)" : "1px solid transparent",
+                fontWeight: isActive ? 500 : 400,
+                transition: "background 120ms, color 120ms, border-color 120ms",
               }}
             >
               {item.label}
@@ -63,7 +74,7 @@ export const Header: React.FC<HeaderProps> = ({ right }) => {
         })}
       </nav>
 
-      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 80, justifyContent: "flex-end" }}>
+      <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}>
         {right}
       </div>
     </div>
