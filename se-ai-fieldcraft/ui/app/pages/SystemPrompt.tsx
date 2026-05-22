@@ -929,7 +929,9 @@ export const SystemPromptPage = () => {
                 padding: "4px 8px",
                 fontSize: 12,
                 height: 28,
+                colorScheme: "dark",
               };
+              const optStyle: React.CSSProperties = { background: "#0c1220", color: "#fff" };
               return (
                 <div>
                   {/* Filter bar */}
@@ -939,16 +941,16 @@ export const SystemPromptPage = () => {
                       onChange={(e) => { setTableFilterSource(e.target.value); setTablePage(0); }}
                       style={inputStyle}
                     >
-                      <option value="all">All sources</option>
-                      {tableSources.map((s) => <option key={s} value={s}>{s}</option>)}
+                      <option value="all" style={optStyle}>All sources</option>
+                      {tableSources.map((s) => <option key={s} value={s} style={optStyle}>{s}</option>)}
                     </select>
                     <select
                       value={tableFilterCategory}
                       onChange={(e) => { setTableFilterCategory(e.target.value); setTablePage(0); }}
                       style={inputStyle}
                     >
-                      <option value="all">All categories</option>
-                      {tableCategories.map((c) => <option key={c} value={c}>{c}</option>)}
+                      <option value="all" style={optStyle}>All categories</option>
+                      {tableCategories.map((c) => <option key={c} value={c} style={optStyle}>{c}</option>)}
                     </select>
                     {tablePlatforms.length > 0 && (
                       <select
@@ -956,8 +958,8 @@ export const SystemPromptPage = () => {
                         onChange={(e) => { setTableFilterPlatform(e.target.value); setTablePage(0); }}
                         style={inputStyle}
                       >
-                        <option value="all">All platforms</option>
-                        {tablePlatforms.map((p) => <option key={p} value={p}>{p}</option>)}
+                        <option value="all" style={optStyle}>All platforms</option>
+                        {tablePlatforms.map((p) => <option key={p} value={p} style={optStyle}>{p}</option>)}
                       </select>
                     )}
                     <input

@@ -573,6 +573,7 @@ function TopologyCanvas({
   totalPrompts,
   pmiThreshold,
   showIsolated,
+  showClusters,
   filterCategory,
   filterSource,
   nodeSearch,
@@ -586,6 +587,7 @@ function TopologyCanvas({
   totalPrompts: number;
   pmiThreshold: number;
   showIsolated: boolean;
+  showClusters: boolean;
   filterCategory: string;
   filterSource: string;
   nodeSearch: string;
@@ -598,6 +600,11 @@ function TopologyCanvas({
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
   const [selectedCluster, setSelectedCluster] = useState<StoredCluster | null>(null);
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+
+  // Facet selections — null means "all" (no facet filtering)
+  const [facetSkillIds, setFacetSkillIds] = useState<Set<string> | null>(null);
+  const [facetRefIds, setFacetRefIds] = useState<Set<string> | null>(null);
+  const [facetsCollapsed, setFacetsCollapsed] = useState(false);
 
   const handleFocusNode = useCallback((id: string) => {
     setFocusedNodeId((prev) => (prev === id ? null : id));
@@ -634,6 +641,7 @@ function TopologyCanvas({
   const filteredSkills = useMemo(() => {
     const searchLower = nodeSearch.toLowerCase();
     return skills.filter((s) => {
+      if (facetSkillIds && !facetSkillIds.has(s.id)) return false;
       if (focusAdjacentIds && !focusAdjacentIds.has(s.id)) return false;
       if (filterCategory !== "all" && s.category !== filterCategory) return false;
       if (filterSource !== "all" && s.source !== filterSource) return false;
@@ -641,7 +649,7 @@ function TopologyCanvas({
       if (searchLower && !s.name.toLowerCase().includes(searchLower) && !(s.description ?? "").toLowerCase().includes(searchLower)) return false;
       return true;
     });
-  }, [skills, filterCategory, filterSource, showIsolated, connectedIds, focusAdjacentIds, nodeSearch]);
+  }, [skills, facetSkillIds, filterCategory, filterSource, showIsolated, connectedIds, focusAdjacentIds, nodeSearch]);
 
   const skillIdSet = useMemo(() => new Set(filteredSkills.map((s) => s.id)), [filteredSkills]);
 
@@ -652,6 +660,7 @@ function TopologyCanvas({
     for (const edge of graphEdges) {
       if (!edge.target_id.startsWith("ref:")) continue;
       if (!skillIdSet.has(edge.source_id)) continue;
+      if (facetRefIds && !facetRefIds.has(edge.target_id)) continue;
       refCounts.set(edge.target_id, (refCounts.get(edge.target_id) ?? 0) + 1);
     }
     return Array.from(refCounts.entries()).map(([id, sourceCount]) => ({
@@ -660,7 +669,7 @@ function TopologyCanvas({
       position: { x: 0, y: 0 },
       data: { refName: id.replace(/^ref:/, ""), sourceCount, dimmed: false },
     }));
-  }, [graphEdges, skillIdSet, edgeTypeFilter]);
+  }, [graphEdges, skillIdSet, edgeTypeFilter, facetRefIds]);
 
   const combinedIdSet = useMemo(
     () => new Set([...skillIdSet, ...virtualRefLayout.map((n) => n.id)]),
@@ -830,6 +839,20 @@ function TopologyCanvas({
     [skills, selectedSkillId]
   );
 
+  // Full universe of refs (across all skills/edges) for the facet sidebar
+  const allRefIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of graphEdges) {
+      if (e.target_id.startsWith("ref:")) set.add(e.target_id);
+    }
+    return [...set].sort();
+  }, [graphEdges]);
+
+  const sortedAllSkills = useMemo(
+    () => [...skills].sort((a, b) => a.name.localeCompare(b.name)),
+    [skills]
+  );
+
   return (
     <div style={{ position: "relative", width: "100%", height: "100%" }}>
       <ReactFlow
@@ -854,7 +877,7 @@ function TopologyCanvas({
       >
         <Background color="var(--dt-color-border-default)" gap={24} size={1} />
         <Controls />
-        <Panel position="top-right">
+        <Panel position="top-left">
           <button
             onClick={resetLayout}
             style={{
@@ -874,18 +897,20 @@ function TopologyCanvas({
       </ReactFlow>
 
       {/* Cluster hulls — must be OUTSIDE ReactFlow to avoid inheriting RF stylesheet fill */}
-      <svg
-        fill="none"
-        style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", overflow: "visible" }}
-      >
-        <ClusterHulls
-          clusters={clusters}
-          nodes={nodes}
-          skills={skills}
-          selectedClusterId={selectedCluster?.cluster_id ?? null}
-          onClusterClick={(c) => { setSelectedCluster(c); setSelectedSkillId(null); }}
-        />
-      </svg>
+      {showClusters && (
+        <svg
+          fill="none"
+          style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", overflow: "visible" }}
+        >
+          <ClusterHulls
+            clusters={clusters}
+            nodes={nodes}
+            skills={skills}
+            selectedClusterId={selectedCluster?.cluster_id ?? null}
+            onClusterClick={(c) => { setSelectedCluster(c); setSelectedSkillId(null); }}
+          />
+        </svg>
+      )}
 
       {selectedSkill && (
         <SkillDrawer
@@ -906,6 +931,217 @@ function TopologyCanvas({
           onBuildFromCluster={onSeedPrompt}
         />
       )}
+
+      <FacetsPanel
+        skills={sortedAllSkills}
+        refIds={allRefIds}
+        facetSkillIds={facetSkillIds}
+        facetRefIds={facetRefIds}
+        onSkillsChange={setFacetSkillIds}
+        onRefsChange={setFacetRefIds}
+        collapsed={facetsCollapsed}
+        onCollapsedChange={setFacetsCollapsed}
+      />
+    </div>
+  );
+}
+
+// ── Right-rail facets sidebar ─────────────────────────────────────────────────
+function FacetsPanel({
+  skills,
+  refIds,
+  facetSkillIds,
+  facetRefIds,
+  onSkillsChange,
+  onRefsChange,
+  collapsed,
+  onCollapsedChange,
+}: {
+  skills: Skill[];
+  refIds: string[];
+  facetSkillIds: Set<string> | null;
+  facetRefIds: Set<string> | null;
+  onSkillsChange: (next: Set<string> | null) => void;
+  onRefsChange: (next: Set<string> | null) => void;
+  collapsed: boolean;
+  onCollapsedChange: (v: boolean) => void;
+}) {
+  const skillsActive = facetSkillIds !== null;
+  const refsActive = facetRefIds !== null;
+
+  const isSkillChecked = (id: string) => !skillsActive || facetSkillIds!.has(id);
+  const isRefChecked = (id: string) => !refsActive || facetRefIds!.has(id);
+
+  const toggleSkill = (id: string) => {
+    const current = skillsActive ? new Set(facetSkillIds!) : new Set(skills.map((s) => s.id));
+    if (current.has(id)) current.delete(id);
+    else current.add(id);
+    onSkillsChange(current);
+  };
+  const toggleRef = (id: string) => {
+    const current = refsActive ? new Set(facetRefIds!) : new Set(refIds);
+    if (current.has(id)) current.delete(id);
+    else current.add(id);
+    onRefsChange(current);
+  };
+
+  const skillCount = skillsActive ? facetSkillIds!.size : skills.length;
+  const refCount = refsActive ? facetRefIds!.size : refIds.length;
+
+  if (collapsed) {
+    return (
+      <button
+        onClick={() => onCollapsedChange(false)}
+        title="Show facets panel"
+        style={{
+          position: "absolute",
+          top: 12,
+          right: 12,
+          padding: "6px 10px",
+          fontSize: 11,
+          fontWeight: 600,
+          borderRadius: 6,
+          border: "1px solid var(--dt-color-border-default)",
+          background: "var(--dt-color-background-base-default)",
+          color: "var(--dt-color-text-primary)",
+          cursor: "pointer",
+          zIndex: 10,
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+        }}
+      >
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 6h18M3 12h18M3 18h18" /></svg>
+        Facets
+      </button>
+    );
+  }
+
+  const sectionHeader = (
+    label: string,
+    count: number,
+    total: number,
+    active: boolean,
+    onAll: () => void,
+    onNone: () => void,
+  ) => (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", borderBottom: "1px solid var(--dt-color-border-default)" }}>
+      <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: active ? "#1496FF" : "var(--dt-color-text-secondary)" }}>
+        {label} <span style={{ fontWeight: 500, marginLeft: 4, color: "var(--dt-color-text-secondary)" }}>· {count}/{total}</span>
+      </div>
+      <div style={{ display: "flex", gap: 4 }}>
+        <button
+          onClick={onAll}
+          style={{ background: "transparent", border: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", borderRadius: 3, padding: "2px 6px", fontSize: 10, cursor: "pointer" }}
+        >
+          All
+        </button>
+        <button
+          onClick={onNone}
+          style={{ background: "transparent", border: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", borderRadius: 3, padding: "2px 6px", fontSize: 10, cursor: "pointer" }}
+        >
+          None
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div
+      style={{
+        position: "absolute",
+        top: 12,
+        right: 12,
+        bottom: 12,
+        width: 260,
+        display: "flex",
+        flexDirection: "column",
+        background: "var(--dt-color-background-base-default)",
+        border: "1px solid var(--dt-color-border-default)",
+        borderRadius: 8,
+        boxShadow: "0 4px 12px rgba(0,0,0,0.3)",
+        zIndex: 10,
+        overflow: "hidden",
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 12px", borderBottom: "1px solid var(--dt-color-border-default)" }}>
+        <div style={{ fontSize: 12, fontWeight: 700, color: "var(--dt-color-text-primary)" }}>Facets</div>
+        <button
+          onClick={() => onCollapsedChange(true)}
+          title="Hide facets panel"
+          style={{ background: "transparent", border: "none", color: "var(--dt-color-text-secondary)", cursor: "pointer", padding: 2, display: "inline-flex" }}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M6 9l6 6 6-6" /></svg>
+        </button>
+      </div>
+
+      <div style={{ flex: 1, overflowY: "auto", minHeight: 0 }}>
+        {sectionHeader(
+          "Skills",
+          skillCount,
+          skills.length,
+          skillsActive,
+          () => onSkillsChange(null),
+          () => onSkillsChange(new Set()),
+        )}
+        <div>
+          {skills.map((s) => (
+            <label
+              key={s.id}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "5px 12px",
+                fontSize: 12,
+                color: "var(--dt-color-text-primary)",
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={isSkillChecked(s.id)}
+                onChange={() => toggleSkill(s.id)}
+                style={{ accentColor: "#1496FF", cursor: "pointer" }}
+              />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.name}</span>
+            </label>
+          ))}
+        </div>
+
+        {refIds.length > 0 && sectionHeader(
+          "References",
+          refCount,
+          refIds.length,
+          refsActive,
+          () => onRefsChange(null),
+          () => onRefsChange(new Set()),
+        )}
+        <div>
+          {refIds.map((id) => (
+            <label
+              key={id}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "5px 12px",
+                fontSize: 12,
+                color: "var(--dt-color-text-primary)",
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={isRefChecked(id)}
+                onChange={() => toggleRef(id)}
+                style={{ accentColor: "#9C67D7", cursor: "pointer" }}
+              />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{id.replace(/^ref:/, "")}</span>
+            </label>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
@@ -926,6 +1162,7 @@ export const TopologyPage = () => {
   // Toolbar state
   const [pmiThreshold, setPmiThreshold] = useState(0.4);
   const [showIsolated, setShowIsolated] = useState(true);
+  const [showClusters, setShowClusters] = useState(false);
   const [filterCategory, setFilterCategory] = useState("all");
   const [filterSource, setFilterSource] = useState("all");
   const [nodeSearch, setNodeSearch] = useState("");
@@ -1150,6 +1387,24 @@ export const TopologyPage = () => {
               Isolated
             </button>
 
+            {/* Cluster hulls toggle */}
+            <button
+              onClick={() => setShowClusters((v) => !v)}
+              title="Show auto-detected cluster hulls (dashed polygons around tightly connected groups)"
+              style={{
+                padding: "3px 8px",
+                fontSize: 11,
+                fontWeight: 600,
+                borderRadius: 4,
+                border: `1px solid ${showClusters ? "#1496FF" : "var(--dt-color-border-default)"}`,
+                background: showClusters ? "rgba(20,150,255,0.12)" : "transparent",
+                color: showClusters ? "#1496FF" : "var(--dt-color-text-secondary)",
+                cursor: "pointer",
+              }}
+            >
+              Clusters
+            </button>
+
             {/* Recompute */}
             <button
               onClick={handleRecompute}
@@ -1201,6 +1456,7 @@ export const TopologyPage = () => {
               totalPrompts={totalPrompts}
               pmiThreshold={pmiThreshold}
               showIsolated={showIsolated}
+              showClusters={showClusters}
               filterCategory={filterCategory}
               filterSource={filterSource}
               nodeSearch={nodeSearch}
