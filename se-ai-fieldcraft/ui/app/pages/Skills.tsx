@@ -15,6 +15,7 @@ import {
   loadSettings,
   patchSkill,
   saveSkill,
+  setSkillVisibility,
   type AppSettings,
   type DownloadEvent,
   type Skill,
@@ -326,6 +327,7 @@ function SkillCard({
   onCategoryChange,
   onPlatformChange,
   onPinToggle,
+  onVisibilityToggle,
   onHistoryClick,
   onDownload,
 }: {
@@ -337,11 +339,13 @@ function SkillCard({
   onCategoryChange: (id: string, category: string) => void;
   onPlatformChange: (id: string, platform: string) => void;
   onPinToggle: (id: string, pinned: boolean) => void;
+  onVisibilityToggle: (id: string, isPublic: boolean) => void;
   onHistoryClick: (skill: Skill) => void;
   onDownload: (skillId: string) => void;
 }) {
   const [editingCat, setEditingCat] = useState(false);
   const [editingPlatform, setEditingPlatform] = useState(false);
+  const [togglingVisibility, setTogglingVisibility] = useState(false);
   const isDark = useDarkMode();
   const cardBg = isDark ? "#161B27" : "#F2F4F7";
   const color = colorFor(skill.source);
@@ -463,6 +467,33 @@ function SkillCard({
               ⏱ {daysSinceUpdate}d
             </span>
           )}
+          <button
+            onClick={async () => {
+              if (togglingVisibility) return;
+              setTogglingVisibility(true);
+              try {
+                await onVisibilityToggle(skill.id, !skill.isPublic);
+              } finally {
+                setTogglingVisibility(false);
+              }
+            }}
+            title={skill.isPublic ? "Public — click to make private" : "Private — click to make public"}
+            disabled={togglingVisibility}
+            style={{
+              background: skill.isPublic ? "rgba(115,190,40,0.15)" : "rgba(150,150,150,0.12)",
+              border: `1px solid ${skill.isPublic ? "#73BE28" : "var(--dt-color-border-default)"}`,
+              color: skill.isPublic ? "#73BE28" : "var(--dt-color-text-secondary)",
+              borderRadius: 3,
+              padding: "1px 6px",
+              fontSize: 10,
+              fontWeight: 600,
+              letterSpacing: 0.3,
+              cursor: togglingVisibility ? "wait" : "pointer",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {skill.isPublic ? "🌐 Public" : "🔒 Private"}
+          </button>
         </>
       }
       style={{ flex: "1 1 320px", maxWidth: 480, background: cardBg }}
@@ -737,8 +768,9 @@ export const SkillsPage = () => {
             depends_on: [],
             references,
           };
-          log(`    calling saveSkill(${parsed.name})…`);
-          const saved = await saveSkill(skill);
+          const isPublic = settings?.documentVisibility === "public";
+          log(`    calling saveSkill(${parsed.name}) isPublic=${isPublic}…`);
+          const saved = await saveSkill(skill, isPublic);
           log(`    ✓ saved doc id=${saved.id}`);
           succeeded += 1;
 
@@ -847,6 +879,18 @@ export const SkillsPage = () => {
       }
     },
     [skills, pushToast]
+  );
+
+  const handleVisibilityToggle = useCallback(
+    async (id: string, isPublic: boolean) => {
+      try {
+        await setSkillVisibility(id, isPublic);
+        setSkills((prev) => prev.map((s) => s.id === id ? { ...s, isPublic } : s));
+      } catch (e) {
+        pushToast("error", `Visibility update failed: ${String(e)}`);
+      }
+    },
+    [pushToast]
   );
 
   const handleBackfillTools = useCallback(async () => {
@@ -1316,6 +1360,7 @@ export const SkillsPage = () => {
               onCategoryChange={handleCategoryChange}
               onPlatformChange={handlePlatformChange}
               onPinToggle={handlePinToggle}
+              onVisibilityToggle={handleVisibilityToggle}
               onHistoryClick={setHistorySkill}
               onDownload={(id) => setDownloadEvents((prev) => [...prev, { skillId: id, timestamp: new Date().toISOString() }])}
             />

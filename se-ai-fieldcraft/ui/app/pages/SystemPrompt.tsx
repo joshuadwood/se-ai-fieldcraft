@@ -9,9 +9,11 @@ import {
   listSkills,
   loadAnthropicKey,
   loadPrompts,
+  loadPromptsVisibility,
   loadSettings,
   savePrompts,
   saveSettings,
+  setPromptsVisibility,
   type AppSettings,
   type PromptEntry,
   type Section as PromptSection,
@@ -325,6 +327,12 @@ export const SystemPromptPage = () => {
   const [skillsTable, setSkillsTable] = useState<Skill[]>([]);
   const [skillsTableLoading, setSkillsTableLoading] = useState(false);
   const [tableSort, setTableSort] = useState<"none" | "asc" | "desc">("none");
+  const [tableFilterSource, setTableFilterSource] = useState("all");
+  const [tableFilterCategory, setTableFilterCategory] = useState("all");
+  const [tableFilterPlatform, setTableFilterPlatform] = useState("all");
+  const [tableSearch, setTableSearch] = useState("");
+  const [tablePage, setTablePage] = useState(0);
+  const TABLE_PAGE_SIZE = 10;
   const [addedSkillId, setAddedSkillId] = useState<string | null>(null);
   const [selectedSkillIds, setSelectedSkillIds] = useState<Set<string>>(new Set());
   const [recommendations, setRecommendations] = useState<SkillRecommendation[]>([]);
@@ -338,6 +346,7 @@ export const SystemPromptPage = () => {
   const [previewMode, setPreviewMode] = useState<"rendered" | "raw">("rendered");
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [fetching, setFetching] = useState(false);
+  const [promptsIsPublic, setPromptsIsPublic] = useState<boolean | null>(null);
   const sessionRestored = useRef(false);
 
   // Restore state from sessionStorage on mount
@@ -376,6 +385,10 @@ export const SystemPromptPage = () => {
 
     loadAnthropicKey()
       .then(setAnthropicKey)
+      .catch(() => {});
+
+    loadPromptsVisibility()
+      .then(setPromptsIsPublic)
       .catch(() => {});
   }, []);
 
@@ -761,6 +774,32 @@ export const SystemPromptPage = () => {
           <Button variant="accent" style={BTN_BORDER} onClick={downloadClaudeMd}>
             Download CLAUDE.md
           </Button>
+          {promptsIsPublic !== null && (
+            <button
+              onClick={async () => {
+                const next = !promptsIsPublic;
+                try {
+                  await setPromptsVisibility(next);
+                  setPromptsIsPublic(next);
+                } catch (e) {
+                  console.error("[SystemPrompt] setPromptsVisibility:", e);
+                }
+              }}
+              title={promptsIsPublic ? "Prompt history is Public — click to make Private" : "Prompt history is Private — click to make Public"}
+              style={{
+                background: promptsIsPublic ? "rgba(115,190,40,0.15)" : "rgba(150,150,150,0.12)",
+                border: `1px solid ${promptsIsPublic ? "#73BE28" : "var(--dt-color-border-default)"}`,
+                color: promptsIsPublic ? "#73BE28" : "var(--dt-color-text-secondary)",
+                borderRadius: 4,
+                padding: "6px 12px",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {promptsIsPublic ? "🌐 Public" : "🔒 Private"}
+            </button>
+          )}
         </Flex>
 
         {/* History carousel — last 5 prompts */}
@@ -821,17 +860,98 @@ export const SystemPromptPage = () => {
             ) : skillsTable.length === 0 ? (
               <Text color="secondary" style={{ fontSize: 13 }}>No skills uploaded yet.</Text>
             ) : (() => {
+              // Compute unique filter options from the full table
+              const tableSources = Array.from(new Set(skillsTable.map((s) => s.source))).sort();
+              const tableCategories = Array.from(new Set(skillsTable.map((s) => s.category ?? "General"))).sort();
+              const tablePlatforms = Array.from(new Set(skillsTable.flatMap((s) => s.platform ? [s.platform] : []))).sort();
+
+              // Apply filters
+              const filtered = skillsTable.filter((s) => {
+                if (tableFilterSource !== "all" && s.source !== tableFilterSource) return false;
+                if (tableFilterCategory !== "all" && (s.category ?? "General") !== tableFilterCategory) return false;
+                if (tableFilterPlatform !== "all" && (s.platform ?? "") !== tableFilterPlatform) return false;
+                if (tableSearch) {
+                  const needle = tableSearch.toLowerCase();
+                  const hay = `${s.name} ${s.description} ${(s.context_triggers ?? []).join(" ")} ${s.category ?? ""} ${s.platform ?? ""}`.toLowerCase();
+                  if (!hay.includes(needle)) return false;
+                }
+                return true;
+              });
+
+              // Sort
               const sortedSkills = tableSort === "none"
-                ? skillsTable
-                : [...skillsTable].sort((a, b) => {
+                ? filtered
+                : [...filtered].sort((a, b) => {
                     const ca = (a.category ?? "General").toLowerCase();
                     const cb = (b.category ?? "General").toLowerCase();
                     return tableSort === "asc" ? ca.localeCompare(cb) : cb.localeCompare(ca);
                   });
-              const allIds = sortedSkills.map((s) => s.id);
+
+              // Paginate
+              const totalPages = Math.max(1, Math.ceil(sortedSkills.length / TABLE_PAGE_SIZE));
+              const safePage = Math.min(tablePage, totalPages - 1);
+              const pageSkills = sortedSkills.slice(safePage * TABLE_PAGE_SIZE, (safePage + 1) * TABLE_PAGE_SIZE);
+              const allIds = pageSkills.map((s) => s.id);
               const allSelected = allIds.length > 0 && allIds.every((id) => selectedSkillIds.has(id));
+
+              const inputStyle: React.CSSProperties = {
+                background: "var(--dt-color-background-input-default)",
+                border: "1px solid var(--dt-color-border-default)",
+                borderRadius: 4,
+                color: "var(--dt-color-text-primary)",
+                padding: "4px 8px",
+                fontSize: 12,
+                height: 28,
+              };
               return (
                 <div>
+                  {/* Filter bar */}
+                  <Flex gap={8} flexWrap="wrap" alignItems="center" style={{ marginBottom: 8 }}>
+                    <select
+                      value={tableFilterSource}
+                      onChange={(e) => { setTableFilterSource(e.target.value); setTablePage(0); }}
+                      style={inputStyle}
+                    >
+                      <option value="all">All sources</option>
+                      {tableSources.map((s) => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                    <select
+                      value={tableFilterCategory}
+                      onChange={(e) => { setTableFilterCategory(e.target.value); setTablePage(0); }}
+                      style={inputStyle}
+                    >
+                      <option value="all">All categories</option>
+                      {tableCategories.map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                    {tablePlatforms.length > 0 && (
+                      <select
+                        value={tableFilterPlatform}
+                        onChange={(e) => { setTableFilterPlatform(e.target.value); setTablePage(0); }}
+                        style={inputStyle}
+                      >
+                        <option value="all">All platforms</option>
+                        {tablePlatforms.map((p) => <option key={p} value={p}>{p}</option>)}
+                      </select>
+                    )}
+                    <input
+                      value={tableSearch}
+                      onChange={(e) => { setTableSearch(e.target.value); setTablePage(0); }}
+                      placeholder="Search skills…"
+                      style={{ ...inputStyle, minWidth: 160 }}
+                    />
+                    {(tableFilterSource !== "all" || tableFilterCategory !== "all" || tableFilterPlatform !== "all" || tableSearch) && (
+                      <button
+                        onClick={() => { setTableFilterSource("all"); setTableFilterCategory("all"); setTableFilterPlatform("all"); setTableSearch(""); setTablePage(0); }}
+                        style={{ background: "none", border: "none", color: "var(--dt-color-text-secondary)", fontSize: 11, cursor: "pointer" }}
+                      >
+                        ✕ Clear
+                      </button>
+                    )}
+                    <Text color="secondary" style={{ fontSize: 11, marginLeft: "auto" }}>
+                      {sortedSkills.length} skill{sortedSkills.length !== 1 ? "s" : ""}
+                    </Text>
+                  </Flex>
+
                   {selectedSkillIds.size > 0 && (
                     <Flex gap={8} alignItems="center" style={{ marginBottom: 8 }}>
                       <button
@@ -884,7 +1004,7 @@ export const SystemPromptPage = () => {
                         </tr>
                       </thead>
                       <tbody>
-                        {sortedSkills.map((skill) => {
+                        {pageSkills.map((skill) => {
                           const srcColor = colorFor(skill.source);
                           const wasAdded = addedSkillId === skill.id;
                           const isSelected = selectedSkillIds.has(skill.id);
@@ -957,6 +1077,46 @@ export const SystemPromptPage = () => {
                       </tbody>
                     </table>
                   </div>
+                  {/* Pagination */}
+                  {totalPages > 1 && (
+                    <Flex gap={8} alignItems="center" justifyContent="flex-end" style={{ marginTop: 8 }}>
+                      <button
+                        onClick={() => setTablePage((p) => Math.max(0, p - 1))}
+                        disabled={safePage === 0}
+                        style={{
+                          background: "none",
+                          border: "1px solid var(--dt-color-border-default)",
+                          borderRadius: 4,
+                          color: safePage === 0 ? "var(--dt-color-text-secondary)" : "var(--dt-color-text-primary)",
+                          padding: "3px 10px",
+                          cursor: safePage === 0 ? "default" : "pointer",
+                          opacity: safePage === 0 ? 0.4 : 1,
+                          fontSize: 12,
+                        }}
+                      >
+                        ◀ Prev
+                      </button>
+                      <Text color="secondary" style={{ fontSize: 11, whiteSpace: "nowrap" }}>
+                        Page {safePage + 1} of {totalPages}
+                      </Text>
+                      <button
+                        onClick={() => setTablePage((p) => Math.min(totalPages - 1, p + 1))}
+                        disabled={safePage === totalPages - 1}
+                        style={{
+                          background: "none",
+                          border: "1px solid var(--dt-color-border-default)",
+                          borderRadius: 4,
+                          color: safePage === totalPages - 1 ? "var(--dt-color-text-secondary)" : "var(--dt-color-text-primary)",
+                          padding: "3px 10px",
+                          cursor: safePage === totalPages - 1 ? "default" : "pointer",
+                          opacity: safePage === totalPages - 1 ? 0.4 : 1,
+                          fontSize: 12,
+                        }}
+                      >
+                        Next ▶
+                      </button>
+                    </Flex>
+                  )}
                 </div>
               );
             })()}

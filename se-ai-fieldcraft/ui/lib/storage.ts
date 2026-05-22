@@ -46,6 +46,8 @@ export interface Skill {
   // User-set flags
   pinned?: boolean;
   platform?: string;
+  // Mirrors the DT Document API isPrivate flag (false = public within tenant)
+  isPublic?: boolean;
 }
 
 export interface Section {
@@ -71,6 +73,7 @@ export interface AppSettings {
   apiToken?: string;
   anthropicModel?: string;
   autoRecommend?: boolean;
+  documentVisibility?: "public" | "private";
 }
 
 export const PROTECTED_SOURCES = ["Claude Code", "Claude Chat", "Claude Cowork"] as const;
@@ -116,6 +119,7 @@ export function normalizeSettings(settings: Partial<AppSettings> | null | undefi
     apiToken: typeof settings.apiToken === "string" ? settings.apiToken : undefined,
     anthropicModel: typeof settings.anthropicModel === "string" ? settings.anthropicModel : undefined,
     autoRecommend: typeof settings.autoRecommend === "boolean" ? settings.autoRecommend : false,
+    documentVisibility: settings.documentVisibility === "public" ? "public" : "private",
   };
 }
 
@@ -125,13 +129,14 @@ const DOC_NAME_SKILLS_LEGACY = "skills";
 const DOC_NAME_PROMPTS = "prompts";
 const DOC_NAME_SETTINGS = "settings";
 
+function escapeFilterValue(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
 interface DocRef {
   id: string;
   version: string;
-}
-
-function escapeFilterValue(value: string): string {
-  return value.replace(/'/g, "''");
+  isPrivate?: boolean;
 }
 
 async function findBlob(name: string): Promise<DocRef | null> {
@@ -140,7 +145,7 @@ async function findBlob(name: string): Promise<DocRef | null> {
     pageSize: 1,
   });
   const items = result.documents ?? [];
-  if (items.length > 0) return { id: items[0].id!, version: items[0].version };
+  if (items.length > 0) return { id: items[0].id!, version: items[0].version, isPrivate: items[0].isPrivate };
   return null;
 }
 
@@ -247,7 +252,7 @@ async function readDocumentText(id: string): Promise<string> {
 }
 
 async function listAllAccessibleDocuments(): Promise<
-  Array<{ id: string; name: string; type: string; owner?: string; version: string }>
+  Array<{ id: string; name: string; type: string; owner?: string; version: string; isPrivate?: boolean }>
 > {
   const collected: Array<{
     id: string;
@@ -255,6 +260,7 @@ async function listAllAccessibleDocuments(): Promise<
     type: string;
     owner?: string;
     version: string;
+    isPrivate?: boolean;
   }> = [];
   let pageKey: string | undefined;
   do {
@@ -271,6 +277,7 @@ async function listAllAccessibleDocuments(): Promise<
         type: doc.type ?? "",
         owner: doc.owner,
         version: doc.version,
+        isPrivate: doc.isPrivate,
       });
     }
     pageKey = result.nextPageKey ?? undefined;
@@ -301,7 +308,8 @@ export async function listSkills(): Promise<Skill[]> {
       try {
         const text = await readDocumentText(doc.id);
         const parsed = JSON.parse(text) as Skill;
-        return { ...parsed, id: doc.id };
+        // Reflect the live DT Document isPrivate flag (overrides any stale stored value)
+        return { ...parsed, id: doc.id, isPublic: doc.isPrivate === false };
       } catch (e) {
         console.error(`[storage] Failed to read skill doc ${doc.id}:`, e);
         return null;
@@ -319,7 +327,7 @@ export async function debugListAllDocuments(): Promise<
   return await listAllAccessibleDocuments();
 }
 
-export async function saveSkill(skill: Skill): Promise<Skill> {
+export async function saveSkill(skill: Skill, isPublic = false): Promise<Skill> {
   const safeName = skill.name.slice(0, 128);
   const safeDescription = (skill.description ?? "").slice(0, 256);
   const now = new Date().toISOString();
@@ -360,9 +368,9 @@ export async function saveSkill(skill: Skill): Promise<Skill> {
   }
 
   // New skill: start at v1.0
-  const versioned = { ...skill, version: "1.0", versionedAt: now };
+  const versioned = { ...skill, version: "1.0", versionedAt: now, isPublic };
   const blob = new Blob([JSON.stringify(versioned)], { type: "application/json" });
-  console.info(`[storage] saveSkill: creating new doc for "${safeName}" v1.0`);
+  console.info(`[storage] saveSkill: creating new doc for "${safeName}" v1.0 (isPublic=${isPublic})`);
   const created = await documentsClient.createDocument({
     body: {
       name: safeName,
@@ -372,6 +380,13 @@ export async function saveSkill(skill: Skill): Promise<Skill> {
     },
   });
   console.info(`[storage] saveSkill: created doc id=${created.id}`);
+  if (isPublic) {
+    await documentsClient.updateDocument({
+      id: created.id!,
+      optimisticLockingVersion: created.version,
+      body: { isPrivate: false },
+    });
+  }
   return { ...versioned, id: created.id ?? skill.id };
 }
 
@@ -409,6 +424,39 @@ export async function deleteSkill(id: string): Promise<void> {
     id,
     optimisticLockingVersion: meta.version,
   });
+}
+
+export async function setSkillVisibility(id: string, isPublic: boolean): Promise<void> {
+  const meta = await documentsClient.getDocumentMetadata({ id });
+  await documentsClient.updateDocument({
+    id,
+    optimisticLockingVersion: meta.version,
+    body: { isPrivate: !isPublic },
+  });
+}
+
+export async function setAllDocumentsVisibility(
+  type: string,
+  isPublic: boolean,
+  onProgress?: (done: number, total: number) => void
+): Promise<number> {
+  const allDocs = await listAllAccessibleDocuments();
+  const targets = allDocs.filter((d) => d.type === type);
+  let done = 0;
+  for (const doc of targets) {
+    try {
+      await documentsClient.updateDocument({
+        id: doc.id,
+        optimisticLockingVersion: doc.version,
+        body: { isPrivate: !isPublic },
+      });
+    } catch (e) {
+      console.warn(`[storage] setAllDocumentsVisibility: failed for ${doc.id}:`, e);
+    }
+    done++;
+    onProgress?.(done, targets.length);
+  }
+  return done;
 }
 
 interface LegacySkill {
@@ -459,6 +507,22 @@ export async function loadPrompts(): Promise<PromptEntry[]> {
 }
 export async function savePrompts(prompts: PromptEntry[]): Promise<void> {
   return writeBlob(DOC_NAME_PROMPTS, prompts);
+}
+
+export async function loadPromptsVisibility(): Promise<boolean | null> {
+  const doc = await findBlob(DOC_NAME_PROMPTS);
+  if (!doc) return null;
+  return doc.isPrivate === false; // true = public, false = private, null = not created yet
+}
+
+export async function setPromptsVisibility(isPublic: boolean): Promise<void> {
+  const doc = await findBlob(DOC_NAME_PROMPTS);
+  if (!doc) return;
+  await documentsClient.updateDocument({
+    id: doc.id,
+    optimisticLockingVersion: doc.version,
+    body: { isPrivate: !isPublic },
+  });
 }
 
 // ── Settings (singleton blob) ─────────────────────────────────────────────────

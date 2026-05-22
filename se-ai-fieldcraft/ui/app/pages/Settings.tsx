@@ -16,6 +16,7 @@ import {
   PROTECTED_SOURCES,
   saveAnthropicKey,
   saveSettings,
+  setAllDocumentsVisibility,
   type AppSettings,
 } from "../../lib/storage";
 import { ANTHROPIC_MODELS, DEFAULT_ANTHROPIC_MODEL } from "../../lib/anthropicEnrich";
@@ -209,6 +210,7 @@ export const SettingsPage = () => {
   const [categoriesLoading, setCategoriesLoading] = useState(true);
   const [newCategory, setNewCategory] = useState("");
   const [newPlatform, setNewPlatform] = useState("");
+  const [bulkVisibilityProgress, setBulkVisibilityProgress] = useState<{ done: number; total: number } | null>(null);
 
   useEffect(() => {
     loadSettings()
@@ -359,7 +361,7 @@ export const SettingsPage = () => {
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>Version</Text>
-                <Text color="secondary">0.18.0</Text>
+                <Text color="secondary">0.19.0</Text>
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>DT Environment</Text>
@@ -625,6 +627,85 @@ export const SettingsPage = () => {
                 />
               </Flex>
               <Button variant="accent" onClick={addCategory}>Add</Button>
+            </Flex>
+          </Panel>
+
+          <Section title="Document Visibility" />
+          <Panel
+            title="Public / Private"
+            subtitle="Controls whether skills and prompts are visible to all users in this Dynatrace tenant or only to you. Applies to new uploads; use the buttons below to bulk-update existing documents."
+            accentColor="#73BE28"
+          >
+            <Flex flexDirection="column" gap={12}>
+              <Flex alignItems="center" gap={12}>
+                <Text style={{ fontSize: 13, fontWeight: 600, minWidth: 160 }}>Default visibility</Text>
+                <Flex gap={8}>
+                  {(["private", "public"] as const).map((v) => (
+                    <button
+                      key={v}
+                      onClick={() => setSettings({ ...settings, documentVisibility: v })}
+                      style={{
+                        background: settings.documentVisibility === v
+                          ? (v === "public" ? "rgba(115,190,40,0.2)" : "rgba(150,150,150,0.15)")
+                          : "var(--dt-color-background-base-default)",
+                        border: `1px solid ${settings.documentVisibility === v
+                          ? (v === "public" ? "#73BE28" : "var(--dt-color-border-default)")
+                          : "var(--dt-color-border-default)"}`,
+                        color: settings.documentVisibility === v
+                          ? (v === "public" ? "#73BE28" : "var(--dt-color-text-primary)")
+                          : "var(--dt-color-text-secondary)",
+                        borderRadius: 4,
+                        padding: "6px 16px",
+                        fontSize: 13,
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {v === "public" ? "🌐 Public" : "🔒 Private"}
+                    </button>
+                  ))}
+                </Flex>
+                <Text color="secondary" style={{ fontSize: 11 }}>
+                  {settings.documentVisibility === "public"
+                    ? "New skills will be readable by all users in the tenant."
+                    : "New skills will only be readable by your account."}
+                </Text>
+              </Flex>
+
+              {bulkVisibilityProgress && (
+                <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>
+                  Updating… {bulkVisibilityProgress.done} / {bulkVisibilityProgress.total}
+                </Text>
+              )}
+              {bulkVisibilityProgress && <ProgressBar aria-label="Updating visibility…" />}
+
+              <Flex gap={8} flexWrap="wrap">
+                {(["public", "private"] as const).map((v) => (
+                  <Button
+                    key={v}
+                    variant="default"
+                    disabled={!!bulkVisibilityProgress}
+                    onClick={async () => {
+                      setBulkVisibilityProgress({ done: 0, total: 0 });
+                      try {
+                        await setAllDocumentsVisibility("se-ai-fieldcraft-skill", v === "public", (done, total) => {
+                          setBulkVisibilityProgress({ done, total });
+                        });
+                        await setAllDocumentsVisibility("se-ai-fieldcraft", v === "public", () => {});
+                      } catch (e) {
+                        setError(`Bulk visibility update failed: ${String(e)}`);
+                      } finally {
+                        setBulkVisibilityProgress(null);
+                      }
+                    }}
+                  >
+                    Make all {v === "public" ? "🌐 Public" : "🔒 Private"}
+                  </Button>
+                ))}
+              </Flex>
+              <Text color="secondary" style={{ fontSize: 11 }}>
+                "Make all" updates every skill document and the prompts blob in this tenant.
+              </Text>
             </Flex>
           </Panel>
 
