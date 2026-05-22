@@ -820,7 +820,7 @@ export const SkillsPage = () => {
       }
       await refresh();
     },
-    [source, customSource, pushToast, refresh, log, anthropicKey, settings, skills]
+    [source, customSource, recursive, pushToast, refresh, log, anthropicKey, settings, skills]
   );
 
   const handleDelete = useCallback(
