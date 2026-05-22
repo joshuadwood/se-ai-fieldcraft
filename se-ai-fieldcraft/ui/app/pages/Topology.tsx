@@ -77,6 +77,8 @@ function categoryBg(cat?: string): string {
   return CATEGORY_COLORS[key] ?? "#88888815";
 }
 
+const PMI_TOOLTIP = "Pointwise Mutual Information (normalized 0–1): measures how much more likely two skills co-occur in saved prompts than by chance. Higher = stronger co-occurrence relationship.";
+
 // ── Custom node component ──────────────────────────────────────────────────────
 interface SkillNodeData {
   skill: Skill;
@@ -84,39 +86,66 @@ interface SkillNodeData {
   persistRate: number;
   dimmed: boolean;
   selected: boolean;
+  focused: boolean;
+  onFocusNode: (id: string) => void;
 }
 
 const SkillNode = memo(({ data }: NodeProps<SkillNodeData>) => {
-  const { skill, avgPmi, persistRate, dimmed, selected } = data;
+  const { skill, avgPmi, persistRate, dimmed, selected, focused, onFocusNode } = data;
   const borderColor = colorFor(skill.source);
+  const catColor = categoryBg(skill.category);
   const glow = persistRate > 0.5;
   const tokens = skill.token_weight ?? 0;
 
   return (
     <div
       style={{
-        background: categoryBg(skill.category),
-        border: `2px solid ${selected ? "#fff" : borderColor}`,
+        background: "var(--dt-color-background-base-raised)",
+        borderTop: `3px solid ${catColor.replace("08", "cc")}`,
+        border: `2px solid ${selected || focused ? "#fff" : borderColor}`,
         borderRadius: 8,
-        padding: "6px 10px",
+        padding: "6px 10px 6px",
         width: NODE_W,
         minHeight: NODE_H,
-        opacity: dimmed ? 0.2 : 1,
+        opacity: dimmed ? 0.15 : 1,
         transition: "opacity 120ms, box-shadow 120ms",
-        boxShadow: selected
-          ? `0 0 0 2px ${borderColor}, 0 0 16px ${borderColor}66`
+        boxShadow: selected || focused
+          ? `0 0 0 2px ${borderColor}, 0 0 16px ${borderColor}88`
           : glow
           ? `0 0 12px ${borderColor}55`
-          : "0 2px 6px rgba(0,0,0,0.3)",
+          : "0 2px 8px rgba(0,0,0,0.5)",
         cursor: "pointer",
         boxSizing: "border-box",
         userSelect: "none",
+        position: "relative",
       }}
     >
       <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
       <Handle type="source" position={Position.Right} style={{ opacity: 0 }} />
 
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+      {/* Eye focus icon */}
+      <button
+        onClick={(e) => { e.stopPropagation(); onFocusNode(skill.id); }}
+        title={focused ? "Unfocus — show all skills" : "Focus — show only direct relationships"}
+        style={{
+          position: "absolute",
+          top: 4,
+          right: 4,
+          background: focused ? `${borderColor}33` : "transparent",
+          border: "none",
+          cursor: "pointer",
+          fontSize: 11,
+          color: focused ? borderColor : "var(--dt-color-text-secondary)",
+          padding: "1px 3px",
+          borderRadius: 3,
+          lineHeight: 1,
+          opacity: 0.85,
+        }}
+      >
+        👁
+      </button>
+
+      <div style={{ display: "flex", alignItems: "flex-start", paddingRight: 18 }}>
         <span style={{ fontSize: 11, fontWeight: 700, color: "var(--dt-color-text-primary)", wordBreak: "break-word", flex: 1 }}>
           {skill.name}
         </span>
@@ -131,11 +160,11 @@ const SkillNode = memo(({ data }: NodeProps<SkillNodeData>) => {
             {skill.category.toUpperCase()}
           </span>
         )}
-        <span style={{ fontSize: 9, background: "rgba(148,103,215,0.15)", color: "#9C67D7", padding: "1px 4px", borderRadius: 3 }}>
+        <span style={{ fontSize: 9, background: "rgba(148,103,215,0.2)", color: "#9C67D7", padding: "1px 4px", borderRadius: 3 }}>
           {skill.source}
         </span>
         {skill.pinned && (
-          <span style={{ fontSize: 9, background: "rgba(255,98,0,0.15)", color: "#FF6200", padding: "1px 4px", borderRadius: 3 }}>
+          <span style={{ fontSize: 9, background: "rgba(255,98,0,0.2)", color: "#FF6200", padding: "1px 4px", borderRadius: 3 }}>
             📌
           </span>
         )}
@@ -149,10 +178,15 @@ const SkillNode = memo(({ data }: NodeProps<SkillNodeData>) => {
 
       {avgPmi > 0 && (
         <div style={{ marginTop: 3, display: "flex", alignItems: "center", gap: 4 }}>
-          <div style={{ height: 3, flex: 1, background: "rgba(255,255,255,0.1)", borderRadius: 2, overflow: "hidden" }}>
+          <div style={{ height: 3, flex: 1, background: "rgba(255,255,255,0.12)", borderRadius: 2, overflow: "hidden" }}>
             <div style={{ height: "100%", width: `${Math.round(avgPmi * 100)}%`, background: "#1496FF", borderRadius: 2 }} />
           </div>
-          <span style={{ fontSize: 8, color: "var(--dt-color-text-secondary)" }}>PMI</span>
+          <span
+            title={PMI_TOOLTIP}
+            style={{ fontSize: 8, color: "#1496FF", fontWeight: 700, cursor: "help", borderBottom: "1px dotted #1496FF55" }}
+          >
+            PMI
+          </span>
         </div>
       )}
     </div>
@@ -509,11 +543,28 @@ function TopologyCanvas({
   edgeTypeFilter: string[];
   onSeedPrompt: (ids: string[]) => void;
 }) {
-  const { setViewport, fitView } = useReactFlow();
+  const { fitView } = useReactFlow();
 
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
   const [selectedCluster, setSelectedCluster] = useState<StoredCluster | null>(null);
+  const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+
+  const handleFocusNode = useCallback((id: string) => {
+    setFocusedNodeId((prev) => (prev === id ? null : id));
+    setSelectedCluster(null);
+  }, []);
+
+  // IDs adjacent to focused node
+  const focusAdjacentIds = useMemo(() => {
+    if (!focusedNodeId) return null;
+    const s = new Set<string>([focusedNodeId]);
+    for (const e of graphEdges) {
+      if (e.source_id === focusedNodeId) s.add(e.target_id);
+      if (e.target_id === focusedNodeId) s.add(e.source_id);
+    }
+    return s;
+  }, [focusedNodeId, graphEdges]);
 
   // Determine which node IDs have any edge above threshold
   const connectedIds = useMemo(() => {
@@ -530,15 +581,16 @@ function TopologyCanvas({
     return s;
   }, [graphEdges, pmiThreshold, edgeTypeFilter]);
 
-  // Filter skills
+  // Filter skills — focus mode restricts to focused node + direct neighbors
   const filteredSkills = useMemo(() => {
     return skills.filter((s) => {
+      if (focusAdjacentIds && !focusAdjacentIds.has(s.id)) return false;
       if (filterCategory !== "all" && s.category !== filterCategory) return false;
       if (filterSource !== "all" && s.source !== filterSource) return false;
       if (!showIsolated && !connectedIds.has(s.id)) return false;
       return true;
     });
-  }, [skills, filterCategory, filterSource, showIsolated, connectedIds]);
+  }, [skills, filterCategory, filterSource, showIsolated, connectedIds, focusAdjacentIds]);
 
   const skillIdSet = useMemo(() => new Set(filteredSkills.map((s) => s.id)), [filteredSkills]);
 
@@ -581,9 +633,11 @@ function TopologyCanvas({
         persistRate: totalPrompts > 0 ? (persistCounts[skill.id] ?? 0) / totalPrompts : 0,
         dimmed: hoveredNodeId !== null && hoveredNodeId !== skill.id && !adjacentIds.has(skill.id),
         selected: selectedSkillId === skill.id,
+        focused: focusedNodeId === skill.id,
+        onFocusNode: handleFocusNode,
       },
     }));
-  }, [filteredSkills, avgPmiById, hoveredNodeId, adjacentIds, selectedSkillId, persistCounts, totalPrompts]);
+  }, [filteredSkills, avgPmiById, hoveredNodeId, adjacentIds, selectedSkillId, persistCounts, totalPrompts, focusedNodeId, handleFocusNode]);
 
   // Build RF edges
   const rawEdges: Edge[] = useMemo(() => {
@@ -601,9 +655,9 @@ function TopologyCanvas({
         const thickness = Math.max(1, Math.round(e.pmi_score * 4));
 
         const styleMap: Record<string, React.CSSProperties> = {
-          co_occurs_with: { stroke: "#1496FF", strokeWidth: thickness, opacity: isHovered ? 1 : 0.4 },
-          depends_on: { stroke: "#73BE28", strokeWidth: 2, opacity: isHovered ? 1 : 0.5 },
-          references: { stroke: "#9C67D7", strokeWidth: 1, strokeDasharray: "5 3", opacity: isHovered ? 1 : 0.4 },
+          co_occurs_with: { stroke: "#1496FF", strokeWidth: thickness, opacity: isHovered ? 1 : 0.35 },
+          depends_on: { stroke: "#73BE28", strokeWidth: 2, opacity: isHovered ? 1 : 0.45 },
+          references: { stroke: "#9C67D7", strokeWidth: 1, strokeDasharray: "5 3", opacity: isHovered ? 1 : 0.35 },
         };
 
         return {
@@ -616,7 +670,7 @@ function TopologyCanvas({
             : e.relationship_type === "references"
             ? { type: MarkerType.Arrow, color: "#9C67D7" }
             : undefined,
-          animated: e.relationship_type === "co_occurs_with" && isHovered,
+          animated: true,
           type: "default",
           data: e,
         };
@@ -653,23 +707,21 @@ function TopologyCanvas({
     setEdges(rawEdges);
   }, [rawNodes.length, rawEdges.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Update node data (hover, selection) without re-layout
+  // Update node data (hover, selection, focus) without re-layout
   useEffect(() => {
     setNodes((prev) =>
-      prev.map((n) => {
-        const skill = filteredSkills.find((s) => s.id === n.id);
-        if (!skill) return n;
-        return {
-          ...n,
-          data: {
-            ...n.data,
-            dimmed: hoveredNodeId !== null && hoveredNodeId !== n.id && !adjacentIds.has(n.id),
-            selected: selectedSkillId === n.id,
-          },
-        };
-      })
+      prev.map((n) => ({
+        ...n,
+        data: {
+          ...n.data,
+          dimmed: hoveredNodeId !== null && hoveredNodeId !== n.id && !adjacentIds.has(n.id),
+          selected: selectedSkillId === n.id,
+          focused: focusedNodeId === n.id,
+          onFocusNode: handleFocusNode,
+        },
+      }))
     );
-  }, [hoveredNodeId, selectedSkillId, adjacentIds]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hoveredNodeId, selectedSkillId, adjacentIds, focusedNodeId, handleFocusNode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Persist positions on drag stop (debounced)
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -713,7 +765,7 @@ function TopologyCanvas({
           setSelectedCluster(null);
         }}
         onNodeDragStop={handleNodeDragStop}
-        onPaneClick={() => { setSelectedSkillId(null); setSelectedCluster(null); }}
+        onPaneClick={() => { setSelectedSkillId(null); setSelectedCluster(null); setFocusedNodeId(null); }}
         fitView
         fitViewOptions={{ padding: 0.1 }}
         minZoom={0.1}
@@ -967,7 +1019,12 @@ export const TopologyPage = () => {
 
             {/* PMI threshold */}
             <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-              <span style={{ fontSize: 11, color: "var(--dt-color-text-secondary)", whiteSpace: "nowrap" }}>PMI ≥</span>
+              <span
+                title={PMI_TOOLTIP}
+                style={{ fontSize: 11, color: "var(--dt-color-text-secondary)", whiteSpace: "nowrap", cursor: "help", borderBottom: "1px dotted var(--dt-color-text-secondary)" }}
+              >
+                PMI ≥
+              </span>
               <input
                 type="range"
                 min={0} max={1} step={0.05}
