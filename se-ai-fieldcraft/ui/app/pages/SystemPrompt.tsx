@@ -155,6 +155,22 @@ function SectionEditor({
     const start = ta.selectionStart;
     const end = ta.selectionEnd;
     const selected = ta.value.slice(start, end);
+
+    // Bullet on a multi-line selection: prefix each non-empty line independently
+    if (before === "- " && !after && selected.includes("\n")) {
+      const prefixed = selected
+        .split("\n")
+        .map((line) => (line.length > 0 ? `- ${line}` : line))
+        .join("\n");
+      const next = ta.value.slice(0, start) + prefixed + ta.value.slice(end);
+      onChange({ ...section, content: next });
+      setTimeout(() => {
+        ta.focus();
+        ta.setSelectionRange(start, start + prefixed.length);
+      }, 0);
+      return;
+    }
+
     const replacement = before + selected + after;
     const next = ta.value.slice(0, start) + replacement + ta.value.slice(end);
     onChange({ ...section, content: next });
@@ -477,16 +493,20 @@ export const SystemPromptPage = () => {
 
   const addSkillToSection = (skill: Skill) => {
     const skillPath = settings?.sourcePaths?.[skill.source] ?? "";
-    const pathPart = skillPath ? ` located at ${skillPath}` : "";
-    const line = `- Consider using /${skill.name}${pathPart} to assist.`;
+    const pathPart = skillPath ? ` at \`${skillPath}\`` : "";
+    const head = `- Consider using \`/${skill.name}\`${pathPart} to assist.`;
+    const triggers = skill.context_triggers ?? [];
+    const block = triggers.length > 0
+      ? `${head}\n${triggers.map((t) => `  - ${t}`).join("\n")}`
+      : head;
     setSections((prev) => {
       const tasksIdx = prev.findIndex((s) => s.name.toLowerCase() === "tasks");
       if (tasksIdx >= 0) {
         const existing = prev[tasksIdx];
-        const newContent = existing.content ? `${existing.content}\n${line}` : line;
+        const newContent = existing.content ? `${existing.content}\n${block}` : block;
         return prev.map((s, i) => i === tasksIdx ? { ...s, content: newContent } : s);
       }
-      return [...prev, { id: uid(), name: "Tasks", content: line }];
+      return [...prev, { id: uid(), name: "Tasks", content: block }];
     });
     setAddedSkillId(skill.id);
     setTimeout(() => setAddedSkillId(null), 1500);
