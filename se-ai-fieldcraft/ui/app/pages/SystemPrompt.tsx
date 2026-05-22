@@ -376,13 +376,24 @@ export const SystemPromptPage = () => {
   }, [sections, promptName]);
 
   // Accept pre-selected skill IDs from Topology "Seed Prompt" / "Build from cluster"
-  const topologySeeds = useRef<string[] | null>(null);
   useEffect(() => {
     const state = location.state as { preSelectedSkillIds?: string[] } | null;
-    if (state?.preSelectedSkillIds?.length) {
-      topologySeeds.current = state.preSelectedSkillIds;
+    if (!state?.preSelectedSkillIds?.length) return;
+    const seedIds = state.preSelectedSkillIds;
+    setShowSkillsTable(true);
+    if (skillsTable.length > 0) {
+      setSelectedSkillIds(new Set(seedIds));
+    } else {
+      setSkillsTableLoading(true);
+      listSkills()
+        .then((skills) => {
+          setSkillsTable(skills);
+          setSelectedSkillIds(new Set(seedIds));
+        })
+        .catch((e) => console.error("[SystemPrompt] seed load:", e))
+        .finally(() => setSkillsTableLoading(false));
     }
-  }, [location.state]);
+  }, [location.state]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     loadPrompts()
@@ -768,13 +779,6 @@ export const SystemPromptPage = () => {
                 try {
                   const skills = await listSkills();
                   setSkillsTable(skills);
-                  // Apply topology seeds if navigated from Topology page
-                  if (topologySeeds.current) {
-                    const seedIds = new Set(topologySeeds.current);
-                    setSelectedSkillIds(seedIds);
-                    setShowSkillsTable(true);
-                    topologySeeds.current = null;
-                  }
                 } catch (e) {
                   console.error("[SystemPrompt] load skills:", e);
                 } finally {

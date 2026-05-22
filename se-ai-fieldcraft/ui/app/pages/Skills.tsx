@@ -558,7 +558,7 @@ function SkillCard({
           <Button
             variant="default"
             onClick={() => onPinToggle(skill.id, !skill.pinned)}
-            title={skill.pinned ? "Unmark as mandatory" : "Mark as mandatory"}
+            title={skill.pinned ? "Unmark as important" : "Mark as important"}
             style={{ color: skill.pinned ? "#D63C3C" : undefined, borderColor: skill.pinned ? "#D63C3C" : undefined }}
           >
             {skill.pinned ? "! Unpin" : "📌 Pin"}

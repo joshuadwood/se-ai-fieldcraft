@@ -349,19 +349,20 @@ function SkillDrawer({
         top: 56,
         bottom: 0,
         width: 320,
-        background: "var(--dt-color-background-base-default)",
-        borderLeft: "1px solid var(--dt-color-border-default)",
+        background: "#0c1220",
+        borderLeft: "2px solid var(--dt-color-border-default)",
         overflowY: "auto",
-        zIndex: 10,
+        zIndex: 20,
         padding: "16px 16px",
         display: "flex",
         flexDirection: "column",
         gap: 12,
+        boxShadow: "-4px 0 24px rgba(0,0,0,0.6)",
       }}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
         <div>
-          <div style={{ fontSize: 14, fontWeight: 700, color: "var(--dt-color-text-primary)" }}>
+          <div style={{ fontSize: 14, fontWeight: 700, color: "#fff" }}>
             {skill.name}
           </div>
           <div style={{ fontSize: 11, color: "var(--dt-color-text-secondary)", marginTop: 2 }}>
@@ -460,19 +461,20 @@ function ClusterDrawer({
         top: 56,
         bottom: 0,
         width: 320,
-        background: "var(--dt-color-background-base-default)",
-        borderLeft: "1px solid var(--dt-color-border-default)",
+        background: "#0c1220",
+        borderLeft: "2px solid var(--dt-color-border-default)",
         overflowY: "auto",
-        zIndex: 10,
+        zIndex: 20,
         padding: "16px 16px",
         display: "flex",
         flexDirection: "column",
         gap: 12,
+        boxShadow: "-4px 0 24px rgba(0,0,0,0.6)",
       }}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
         <div>
-          <div style={{ fontSize: 14, fontWeight: 700, color: "var(--dt-color-text-primary)" }}>
+          <div style={{ fontSize: 14, fontWeight: 700, color: "#fff" }}>
             {cluster.custom_name ?? cluster.cluster_name}
           </div>
           <div style={{ fontSize: 11, color: "var(--dt-color-text-secondary)", marginTop: 2 }}>
@@ -528,6 +530,7 @@ function TopologyCanvas({
   showIsolated,
   filterCategory,
   filterSource,
+  nodeSearch,
   edgeTypeFilter,
   onSeedPrompt,
 }: {
@@ -540,6 +543,7 @@ function TopologyCanvas({
   showIsolated: boolean;
   filterCategory: string;
   filterSource: string;
+  nodeSearch: string;
   edgeTypeFilter: string[];
   onSeedPrompt: (ids: string[]) => void;
 }) {
@@ -583,14 +587,16 @@ function TopologyCanvas({
 
   // Filter skills — focus mode restricts to focused node + direct neighbors
   const filteredSkills = useMemo(() => {
+    const searchLower = nodeSearch.toLowerCase();
     return skills.filter((s) => {
       if (focusAdjacentIds && !focusAdjacentIds.has(s.id)) return false;
       if (filterCategory !== "all" && s.category !== filterCategory) return false;
       if (filterSource !== "all" && s.source !== filterSource) return false;
       if (!showIsolated && !connectedIds.has(s.id)) return false;
+      if (searchLower && !s.name.toLowerCase().includes(searchLower) && !(s.description ?? "").toLowerCase().includes(searchLower)) return false;
       return true;
     });
-  }, [skills, filterCategory, filterSource, showIsolated, connectedIds, focusAdjacentIds]);
+  }, [skills, filterCategory, filterSource, showIsolated, connectedIds, focusAdjacentIds, nodeSearch]);
 
   const skillIdSet = useMemo(() => new Set(filteredSkills.map((s) => s.id)), [filteredSkills]);
 
@@ -791,19 +797,21 @@ function TopologyCanvas({
           </button>
         </Panel>
 
-        {/* Cluster hulls rendered as SVG overlay via ReactFlow Panel */}
-        <svg
-          style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", overflow: "visible" }}
-        >
-          <ClusterHulls
-            clusters={clusters}
-            nodes={nodes}
-            skills={skills}
-            selectedClusterId={selectedCluster?.cluster_id ?? null}
-            onClusterClick={(c) => { setSelectedCluster(c); setSelectedSkillId(null); }}
-          />
-        </svg>
       </ReactFlow>
+
+      {/* Cluster hulls — must be OUTSIDE ReactFlow to avoid inheriting RF stylesheet fill */}
+      <svg
+        fill="none"
+        style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", overflow: "visible" }}
+      >
+        <ClusterHulls
+          clusters={clusters}
+          nodes={nodes}
+          skills={skills}
+          selectedClusterId={selectedCluster?.cluster_id ?? null}
+          onClusterClick={(c) => { setSelectedCluster(c); setSelectedSkillId(null); }}
+        />
+      </svg>
 
       {selectedSkill && (
         <SkillDrawer
@@ -846,6 +854,7 @@ export const TopologyPage = () => {
   const [showIsolated, setShowIsolated] = useState(true);
   const [filterCategory, setFilterCategory] = useState("all");
   const [filterSource, setFilterSource] = useState("all");
+  const [nodeSearch, setNodeSearch] = useState("");
   const [edgeTypeFilter, setEdgeTypeFilter] = useState(["co_occurs_with", "depends_on", "references"]);
 
   const allCategories = useMemo(() => [...new Set(skills.map((s) => s.category).filter(Boolean) as string[])], [skills]);
@@ -973,6 +982,21 @@ export const TopologyPage = () => {
           <PageTitle title="Skill Topology" />
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginLeft: "auto", flexWrap: "wrap" }}>
+            {/* Search */}
+            <input
+              type="text"
+              value={nodeSearch}
+              onChange={(e) => setNodeSearch(e.target.value)}
+              placeholder="Search skills…"
+              style={{
+                ...selectStyle,
+                fontSize: 11,
+                padding: "3px 8px",
+                width: 140,
+                outline: "none",
+              }}
+            />
+
             {/* Category filter */}
             <select
               value={filterCategory}
@@ -1105,6 +1129,7 @@ export const TopologyPage = () => {
               showIsolated={showIsolated}
               filterCategory={filterCategory}
               filterSource={filterSource}
+              nodeSearch={nodeSearch}
               edgeTypeFilter={edgeTypeFilter}
               onSeedPrompt={onSeedPrompt}
             />
@@ -1116,10 +1141,11 @@ export const TopologyPage = () => {
 };
 
 const selectStyle: React.CSSProperties = {
-  background: "var(--dt-color-background-base-default)",
+  background: "#0c1220",
   border: "1px solid var(--dt-color-border-default)",
   color: "var(--dt-color-text-primary)",
   borderRadius: 4,
   padding: "3px 6px",
   cursor: "pointer",
+  colorScheme: "dark",
 };
