@@ -363,7 +363,7 @@ export const SettingsPage = () => {
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>Version</Text>
-                <Text color="secondary">0.21.0</Text>
+                <Text color="secondary">0.22.0</Text>
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>DT Environment</Text>

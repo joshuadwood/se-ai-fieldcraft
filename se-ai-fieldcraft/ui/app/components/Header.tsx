@@ -8,7 +8,7 @@ const NAV_ITEMS = [
   { to: "/settings", label: "Settings" },
 ];
 
-const APP_VERSION = "v0.21.0";
+const APP_VERSION = "v0.22.0";
 
 interface HeaderProps {
   right?: React.ReactNode;
@@ -42,7 +42,7 @@ export const Header: React.FC<HeaderProps> = ({ right }) => {
           }}
         />
         <span style={{ fontSize: 15, fontWeight: 600, color: "var(--fg)", letterSpacing: "-0.005em" }}>
-          SE Fieldcraft
+          SE AI Fieldcraft
         </span>
         <span style={{ fontSize: 11, color: "var(--fg-mute)", fontFamily: "ui-monospace, 'IBM Plex Mono', monospace" }}>
           {APP_VERSION}

@@ -143,7 +143,7 @@ function StatUploadsSparkline({ values }: { values: number[] }) {
 }
 
 // ── Stat strip category bars ──────────────────────────────────────────────────
-function CategoryBars({ skills }: { skills: Skill[] }) {
+function CategoryBars({ skills, colorMap }: { skills: Skill[]; colorMap: Map<string, string> }) {
   const counts = useMemo(() => {
     const c = new Map<string, number>();
     for (const s of skills) {
@@ -154,15 +154,14 @@ function CategoryBars({ skills }: { skills: Skill[] }) {
   }, [skills]);
 
   const max = Math.max(1, ...counts.map(([, n]) => n));
-  const palette = ["var(--dt-lime)", "var(--dt-purple-soft)", "var(--dt-blue)", "var(--dt-green)", "var(--fg-3)", "var(--fg-mute)"];
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
-      {counts.slice(0, 6).map(([name, n], i) => (
+      {counts.slice(0, 6).map(([name, n]) => (
         <div key={name} style={{ display: "grid", gridTemplateColumns: "110px 1fr 24px", alignItems: "center", gap: 8, fontSize: 11, color: "var(--fg-2)" }}>
           <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
           <div style={{ height: 6, background: "var(--bg-2)", borderRadius: 3, overflow: "hidden" }}>
-            <div style={{ height: "100%", width: `${(n / max) * 100}%`, background: palette[i] ?? "var(--fg-mute)", borderRadius: 3 }} />
+            <div style={{ height: "100%", width: `${(n / max) * 100}%`, background: colorMap.get(name) ?? "var(--fg-mute)", borderRadius: 3 }} />
           </div>
           <span style={{ textAlign: "right", fontFamily: "ui-monospace, 'IBM Plex Mono', monospace", color: "var(--fg-3)" }}>{n}</span>
         </div>
@@ -241,13 +240,320 @@ function ChipDropdown({
   );
 }
 
+// ── Multi-select chip (used for source filter) ────────────────────────────────
+function MultiChip({
+  label,
+  values,
+  options,
+  onChange,
+}: {
+  label: string;
+  values: string[];
+  options: Array<{ value: string; label: string; count?: number }>;
+  onChange: (v: string[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const active = values.length > 0;
+  const display = !active
+    ? label
+    : values.length === 1
+    ? (options.find((o) => o.value === values[0])?.label ?? values[0])
+    : `${values.length} selected`;
+
+  useEffect(() => {
+    if (!open) return;
+    const onClick = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onClick);
+    return () => document.removeEventListener("mousedown", onClick);
+  }, [open]);
+
+  const toggle = (v: string) => {
+    onChange(values.includes(v) ? values.filter((x) => x !== v) : [...values, v]);
+  };
+
+  return (
+    <div ref={ref} style={{ position: "relative", display: "inline-block" }}>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "7px 12px",
+          borderRadius: 999,
+          background: active ? "rgba(20, 150, 255, 0.12)" : "var(--bg-1)",
+          border: active ? "1px solid rgba(20, 150, 255, 0.5)" : "1px solid var(--border)",
+          color: active ? "var(--dt-blue-soft)" : "var(--fg-2)",
+          fontSize: 12,
+          cursor: "pointer",
+          fontWeight: 500,
+        }}
+      >
+        <span>{display}</span>
+        {active ? (
+          <span
+            onClick={(e) => { e.stopPropagation(); onChange([]); }}
+            style={{ display: "inline-flex", cursor: "pointer" }}
+            aria-label={`Clear ${label}`}
+          >
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6L6 18M6 6l12 12" /></svg>
+          </span>
+        ) : (
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M6 9l6 6 6-6" /></svg>
+        )}
+      </button>
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "calc(100% + 6px)",
+            left: 0,
+            zIndex: 10,
+            background: "var(--bg-1)",
+            border: "1px solid var(--border)",
+            borderRadius: 8,
+            padding: 6,
+            minWidth: 200,
+            maxHeight: 280,
+            overflowY: "auto",
+            boxShadow: "0 8px 20px rgba(0,0,0,0.5)",
+          }}
+        >
+          {options.map((opt) => {
+            const checked = values.includes(opt.value);
+            return (
+              <label
+                key={opt.value}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "6px 8px",
+                  borderRadius: 4,
+                  cursor: "pointer",
+                  fontSize: 12,
+                  color: "var(--fg-2)",
+                  background: checked ? "rgba(20, 150, 255, 0.08)" : "transparent",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggle(opt.value)}
+                  style={{ accentColor: "var(--dt-blue)" }}
+                />
+                <span style={{ flex: 1 }}>{opt.label}</span>
+                {opt.count !== undefined && (
+                  <span style={{ color: "var(--fg-mute)", fontFamily: "ui-monospace, monospace", fontSize: 11 }}>{opt.count}</span>
+                )}
+              </label>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Slider chip (used for token weight filter) ────────────────────────────────
+function SliderChip({
+  label,
+  value,
+  max,
+  step,
+  onChange,
+  formatValue,
+}: {
+  label: string;
+  value: number;
+  max: number;
+  step: number;
+  onChange: (v: number) => void;
+  formatValue: (v: number) => string;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const active = value > 0;
+  const display = active ? formatValue(value) : label;
+
+  useEffect(() => {
+    if (!open) return;
+    const onClick = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onClick);
+    return () => document.removeEventListener("mousedown", onClick);
+  }, [open]);
+
+  return (
+    <div ref={ref} style={{ position: "relative", display: "inline-block" }}>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "7px 12px",
+          borderRadius: 999,
+          background: active ? "rgba(20, 150, 255, 0.12)" : "var(--bg-1)",
+          border: active ? "1px solid rgba(20, 150, 255, 0.5)" : "1px solid var(--border)",
+          color: active ? "var(--dt-blue-soft)" : "var(--fg-2)",
+          fontSize: 12,
+          cursor: "pointer",
+          fontWeight: 500,
+        }}
+      >
+        <span>{display}</span>
+        {active ? (
+          <span
+            onClick={(e) => { e.stopPropagation(); onChange(0); }}
+            style={{ display: "inline-flex", cursor: "pointer" }}
+            aria-label={`Clear ${label}`}
+          >
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6L6 18M6 6l12 12" /></svg>
+          </span>
+        ) : (
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M6 9l6 6 6-6" /></svg>
+        )}
+      </button>
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "calc(100% + 6px)",
+            left: 0,
+            zIndex: 10,
+            background: "var(--bg-1)",
+            border: "1px solid var(--border)",
+            borderRadius: 8,
+            padding: 12,
+            minWidth: 240,
+            boxShadow: "0 8px 20px rgba(0,0,0,0.5)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, color: "var(--fg-3)" }}>
+            <span style={{ letterSpacing: "0.1em", textTransform: "uppercase" }}>{label}</span>
+            <span style={{ fontFamily: "ui-monospace, monospace", color: "var(--fg)" }}>{active ? formatValue(value) : "no limit"}</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={max}
+            step={step}
+            value={active ? value : max}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              onChange(v >= max ? 0 : v);
+            }}
+            style={{ width: "100%", accentColor: "var(--dt-blue)" }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Add-filter overflow chip ──────────────────────────────────────────────────
+function AddFilterChip({
+  available,
+  onAdd,
+}: {
+  available: Array<{ key: string; label: string }>;
+  onAdd: (key: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onClick = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onClick);
+    return () => document.removeEventListener("mousedown", onClick);
+  }, [open]);
+  if (available.length === 0) return null;
+  return (
+    <div ref={ref} style={{ position: "relative", display: "inline-block" }}>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+          padding: "7px 12px",
+          borderRadius: 999,
+          background: "transparent",
+          border: "1px dashed var(--border)",
+          color: "var(--fg-3)",
+          fontSize: 12,
+          cursor: "pointer",
+          fontWeight: 500,
+        }}
+      >
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 5v14M5 12h14" /></svg>
+        Add filter
+      </button>
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "calc(100% + 6px)",
+            left: 0,
+            zIndex: 10,
+            background: "var(--bg-1)",
+            border: "1px solid var(--border)",
+            borderRadius: 8,
+            padding: 6,
+            minWidth: 180,
+            boxShadow: "0 8px 20px rgba(0,0,0,0.5)",
+          }}
+        >
+          {available.map((opt) => (
+            <button
+              key={opt.key}
+              onClick={() => { onAdd(opt.key); setOpen(false); }}
+              style={{
+                display: "block",
+                width: "100%",
+                textAlign: "left",
+                padding: "6px 8px",
+                borderRadius: 4,
+                background: "transparent",
+                border: "none",
+                color: "var(--fg-2)",
+                fontSize: 12,
+                cursor: "pointer",
+              }}
+              onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = "var(--bg-2)"; }}
+              onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = "transparent"; }}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Skill card (4-row redesign) ───────────────────────────────────────────────
 function SkillCard({
   skill,
   downloadEvents,
   viewMode,
+  categoryColor,
+  categories,
+  platforms,
   onPinToggle,
   onVisibilityToggle,
+  onCategoryChange,
+  onPlatformChange,
   onDelete,
   onHistoryClick,
   onDownload,
@@ -255,21 +561,30 @@ function SkillCard({
   skill: Skill;
   downloadEvents: DownloadEvent[];
   viewMode: "grid" | "list";
+  categoryColor: string;
+  categories: string[];
+  platforms: string[];
   onPinToggle: (id: string, pinned: boolean) => void;
   onVisibilityToggle: (id: string, isPublic: boolean) => void;
+  onCategoryChange: (id: string, category: string) => void;
+  onPlatformChange: (id: string, platform: string) => void;
   onDelete: (id: string) => void;
   onHistoryClick: (skill: Skill) => void;
   onDownload: (id: string) => void;
 }) {
   const [togglingVis, setTogglingVis] = useState(false);
+  const [editingCat, setEditingCat] = useState(false);
+  const [editingPlatform, setEditingPlatform] = useState(false);
   const buckets = useMemo(() => downloadsToBuckets(downloadEvents, 14), [downloadEvents]);
   const totalDownloads = downloadEvents.length;
 
   const updated = new Date(skill.versionedAt ?? skill.uploadedAt);
-  const updatedStr = `${updated.getMonth() + 1}/${updated.getDate()}`;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const updatedStr = `${updated.getFullYear()}-${pad(updated.getMonth() + 1)}-${pad(updated.getDate())}`;
   const daysSinceUpdate = Math.floor((Date.now() - updated.getTime()) / 86400000);
   const tokens = (skill.token_weight ?? computeTokenWeight(skill.content)).toLocaleString();
   const status = skill.isPublic ? { label: "Shared", color: "var(--dt-blue)", halo: "rgba(20, 150, 255, 0.18)" } : { label: "Private", color: "var(--dt-green)", halo: "rgba(115, 190, 40, 0.18)" };
+  const categoryLabel = skill.category ?? "Uncategorized";
 
   const cardStyle: React.CSSProperties = {
     background: "var(--bg-1)",
@@ -316,9 +631,67 @@ function SkillCard({
             >
               {skill.name}
             </Link>
-            <div style={{ fontSize: 11, color: "var(--fg-3)", marginTop: 4 }}>
-              {skill.category ?? "Uncategorized"}
-              {skill.platform && ` · ${skill.platform}`}
+            <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+              {editingCat ? (
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <select
+                    value={skill.category ?? "Uncategorized"}
+                    onChange={(e) => { onCategoryChange(skill.id, e.target.value); setEditingCat(false); }}
+                    onBlur={() => setEditingCat(false)}
+                    autoFocus
+                    style={{ background: "var(--bg-2)", border: "1px solid var(--border)", color: "var(--fg)", borderRadius: 4, padding: "2px 4px", fontSize: 11, colorScheme: "dark" }}
+                  >
+                    {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </span>
+              ) : (
+                <button
+                  onClick={() => setEditingCat(true)}
+                  title="Click to change category"
+                  style={{
+                    fontSize: 11,
+                    padding: "2px 8px",
+                    borderRadius: 4,
+                    background: `${categoryColor.replace("var(--", "color-mix(in srgb, var(--").replace(")", ") 15%, transparent)")}`,
+                    color: categoryColor,
+                    border: `1px solid ${categoryColor.replace("var(--", "color-mix(in srgb, var(--").replace(")", ") 40%, transparent)")}`,
+                    cursor: "pointer",
+                    fontWeight: 500,
+                  }}
+                >
+                  {categoryLabel}
+                </button>
+              )}
+              {editingPlatform ? (
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <select
+                    value={skill.platform ?? ""}
+                    onChange={(e) => { onPlatformChange(skill.id, e.target.value); setEditingPlatform(false); }}
+                    onBlur={() => setEditingPlatform(false)}
+                    autoFocus
+                    style={{ background: "var(--bg-2)", border: "1px solid var(--border)", color: "var(--fg)", borderRadius: 4, padding: "2px 4px", fontSize: 11, colorScheme: "dark" }}
+                  >
+                    <option value="">No platform</option>
+                    {platforms.map((p) => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                </span>
+              ) : skill.platform ? (
+                <button
+                  onClick={() => setEditingPlatform(true)}
+                  title="Click to change platform"
+                  style={{ fontSize: 11, color: "var(--fg-3)", background: "transparent", border: "none", cursor: "pointer", padding: 0 }}
+                >
+                  · {skill.platform}
+                </button>
+              ) : (
+                <button
+                  onClick={() => setEditingPlatform(true)}
+                  title="Add platform"
+                  style={{ fontSize: 11, color: "var(--fg-mute)", background: "transparent", border: "none", cursor: "pointer", padding: 0 }}
+                >
+                  + platform
+                </button>
+              )}
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -415,20 +788,38 @@ function SkillCard({
           )}
         </div>
 
-        {/* Row 3 — description (3-line clamp) */}
-        <div
-          style={{
-            fontSize: 13,
-            color: "var(--fg-2)",
-            lineHeight: 1.55,
-            display: "-webkit-box",
-            WebkitLineClamp: 3,
-            WebkitBoxOrient: "vertical",
-            overflow: "hidden",
-          }}
-        >
-          {skill.description || skill.summary || "No description"}
-        </div>
+        {/* Row 3 — context triggers + summary (3-line clamp) */}
+        {(() => {
+          const triggers = skill.context_triggers ?? [];
+          const summaryText = (skill.summary || skill.description || "").replace(/\n+/g, " · ").trim();
+          if (triggers.length === 0 && !summaryText) {
+            return <div style={{ fontSize: 13, color: "var(--fg-3)", fontStyle: "italic" }}>No triggers or summary</div>;
+          }
+          return (
+            <div
+              style={{
+                fontSize: 13,
+                color: "var(--fg-2)",
+                lineHeight: 1.55,
+                display: "-webkit-box",
+                WebkitLineClamp: 3,
+                WebkitBoxOrient: "vertical",
+                overflow: "hidden",
+              }}
+            >
+              {triggers.length > 0 && (
+                <span style={{ color: "var(--fg-3)" }}>
+                  <span style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--fg-mute)", marginRight: 6 }}>
+                    Triggers
+                  </span>
+                  {triggers.slice(0, 4).join(" · ")}
+                  {summaryText ? " — " : ""}
+                </span>
+              )}
+              {summaryText}
+            </div>
+          );
+        })()}
 
         {/* Row 4 — sparkline */}
         {viewMode === "grid" && <CardSparkline values={buckets} total={totalDownloads} />}
@@ -650,10 +1041,15 @@ export const SkillsPage = () => {
   const [anthropicKey, setAnthropicKey] = useState<string | null>(null);
   const [source, setSource] = useState("Claude Code");
   const [customSource, setCustomSource] = useState("");
-  const [filterSource, setFilterSource] = useState<string>("all");
+  const [filterSources, setFilterSources] = useState<string[]>([]);
   const [filterCategory, setFilterCategory] = useState<string>("all");
   const [filterPlatform, setFilterPlatform] = useState<string>("all");
-  const [maxTokenWeightFilter, setMaxTokenWeightFilter] = useState<string>("all");
+  const [maxTokenWeightFilter, setMaxTokenWeightFilter] = useState<number>(0);
+  const [filterToolTarget, setFilterToolTarget] = useState<string>("all");
+  const [filterDependency, setFilterDependency] = useState<string>("all");
+  const [filterTimeRange, setFilterTimeRange] = useState<string>("all");
+  const [filterStaleOnly, setFilterStaleOnly] = useState<boolean>(false);
+  const [activeExtras, setActiveExtras] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
   const [debugLog, setDebugLog] = useState<string[]>([]);
   const [showDebug, setShowDebug] = useState(false);
@@ -849,6 +1245,28 @@ export const SkillsPage = () => {
     }
   }, [pushToast]);
 
+  const handleCategoryChange = useCallback(async (id: string, category: string) => {
+    try {
+      const skill = skills.find((s) => s.id === id);
+      if (!skill) return;
+      const patched = await patchSkill({ ...skill, category });
+      setSkills((prev) => prev.map((s) => s.id === id ? patched : s));
+    } catch (e) {
+      pushToast("error", `Category update failed: ${String(e)}`);
+    }
+  }, [skills, pushToast]);
+
+  const handlePlatformChange = useCallback(async (id: string, platform: string) => {
+    try {
+      const skill = skills.find((s) => s.id === id);
+      if (!skill) return;
+      const patched = await patchSkill({ ...skill, platform: platform || undefined });
+      setSkills((prev) => prev.map((s) => s.id === id ? patched : s));
+    } catch (e) {
+      pushToast("error", `Platform update failed: ${String(e)}`);
+    }
+  }, [skills, pushToast]);
+
   const handleDownloadAll = async () => {
     setShowDownloadAllConfirm(false);
     setDownloadingAll(true);
@@ -885,24 +1303,67 @@ export const SkillsPage = () => {
     return Array.from(plats).sort();
   }, [skills, settings]);
 
-  const TOKEN_BUCKETS: Array<{ value: string; label: string; max: number }> = [
-    { value: "all", label: "Any tokens", max: Infinity },
-    { value: "2k", label: "≤ 2k tokens", max: 2000 },
-    { value: "4k", label: "≤ 4k tokens", max: 4000 },
-    { value: "8k", label: "≤ 8k tokens", max: 8000 },
-    { value: "16k", label: "≤ 16k tokens", max: 16000 },
-  ];
+  const allCategoryNames = useMemo(() => {
+    const cats = new Set<string>(["General", ...availableCategories]);
+    for (const c of (settings?.customCategories ?? [])) cats.add(c);
+    return Array.from(cats).sort();
+  }, [availableCategories, settings]);
+
+  const categoryColorMap = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of skills) {
+      const cat = s.category || "Uncategorized";
+      counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+    const sorted = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+    const palette = ["var(--dt-lime)", "var(--dt-purple-soft)", "var(--dt-blue)", "var(--dt-green)", "var(--fg-3)", "var(--fg-mute)"];
+    const m = new Map<string, string>();
+    sorted.forEach(([name], i) => m.set(name, palette[Math.min(i, palette.length - 1)]));
+    return m;
+  }, [skills]);
+
+  const allToolTargets = useMemo(() => {
+    const t = new Set<string>();
+    for (const s of skills) for (const x of (s.tool_targets ?? [])) t.add(x);
+    return Array.from(t).sort();
+  }, [skills]);
+
+  const allDependencies = useMemo(() => {
+    const d = new Set<string>();
+    for (const s of skills) for (const x of (s.depends_on ?? [])) d.add(x);
+    return Array.from(d).sort();
+  }, [skills]);
+
+  const maxTokenWeightInSkills = useMemo(() => {
+    return Math.max(2000, ...skills.map((s) => s.token_weight ?? computeTokenWeight(s.content)));
+  }, [skills]);
+
+  const TIME_RANGE_MS: Record<string, number | null> = {
+    all: null,
+    "24h": 86400000,
+    "7d": 7 * 86400000,
+    "30d": 30 * 86400000,
+    "90d": 90 * 86400000,
+  };
 
   const filteredSkills = useMemo(() => {
-    const tokenBucket = TOKEN_BUCKETS.find((b) => b.value === maxTokenWeightFilter);
-    const tokenMax = tokenBucket?.max ?? Infinity;
+    const tokenMax = maxTokenWeightFilter === 0 ? Infinity : maxTokenWeightFilter;
+    const rangeCutoff = TIME_RANGE_MS[filterTimeRange] ?? null;
+    const now = Date.now();
     const filtered = skills.filter((s) => {
-      if (filterSource !== "all" && s.source !== filterSource) return false;
+      if (filterSources.length > 0 && !filterSources.includes(s.source)) return false;
       if (filterCategory !== "all" && (s.category ?? "Uncategorized") !== filterCategory) return false;
       if (filterPlatform !== "all" && (s.platform ?? "") !== filterPlatform) return false;
       if (tokenMax !== Infinity) {
         const tw = s.token_weight ?? computeTokenWeight(s.content);
         if (tw > tokenMax) return false;
+      }
+      if (filterToolTarget !== "all" && !(s.tool_targets ?? []).includes(filterToolTarget)) return false;
+      if (filterDependency !== "all" && !(s.depends_on ?? []).includes(filterDependency)) return false;
+      if (rangeCutoff !== null && now - new Date(s.uploadedAt).getTime() > rangeCutoff) return false;
+      if (filterStaleOnly) {
+        const days = (now - new Date(s.versionedAt ?? s.uploadedAt).getTime()) / 86400000;
+        if (days <= 30) return false;
       }
       if (search) {
         const needle = search.toLowerCase();
@@ -912,7 +1373,7 @@ export const SkillsPage = () => {
       return true;
     });
     return filtered.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
-  }, [skills, filterSource, filterCategory, filterPlatform, maxTokenWeightFilter, search]);
+  }, [skills, filterSources, filterCategory, filterPlatform, maxTokenWeightFilter, filterToolTarget, filterDependency, filterTimeRange, filterStaleOnly, search]);
 
   // Stat strip data
   const uploadBuckets = useMemo(() => uploadsToBuckets(skills, 14), [skills]);
@@ -1055,7 +1516,7 @@ export const SkillsPage = () => {
         </div>
         <div style={statStyle}>
           <div style={statLabelStyle}>By category</div>
-          <CategoryBars skills={skills} />
+          <CategoryBars skills={skills} colorMap={categoryColorMap} />
         </div>
       </div>
 
@@ -1085,12 +1546,11 @@ export const SkillsPage = () => {
             style={{ background: "transparent", border: "none", outline: "none", color: "var(--fg)", fontSize: 13, flex: 1 }}
           />
         </div>
-        <ChipDropdown
+        <MultiChip
           label="All sources"
-          value={filterSource}
-          options={[{ value: "all", label: "All sources" }, ...Array.from(sourceCounts.entries()).map(([s, n]) => ({ value: s, label: `${s} (${n})` }))]}
-          onChange={setFilterSource}
-          active={filterSource !== "all"}
+          values={filterSources}
+          options={Array.from(sourceCounts.entries()).map(([s, n]) => ({ value: s, label: s, count: n }))}
+          onChange={setFilterSources}
         />
         <ChipDropdown
           label="All categories"
@@ -1106,12 +1566,74 @@ export const SkillsPage = () => {
           onChange={setFilterPlatform}
           active={filterPlatform !== "all"}
         />
-        <ChipDropdown
+        <SliderChip
           label="Any tokens"
           value={maxTokenWeightFilter}
-          options={TOKEN_BUCKETS.map(({ value, label }) => ({ value, label }))}
+          max={maxTokenWeightInSkills}
+          step={500}
           onChange={setMaxTokenWeightFilter}
-          active={maxTokenWeightFilter !== "all"}
+          formatValue={(v) => `≤ ${v >= 1000 ? `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}k` : v} tokens`}
+        />
+
+        {activeExtras.has("toolTarget") && (
+          <ChipDropdown
+            label="Tool target"
+            value={filterToolTarget}
+            options={[{ value: "all", label: "Any tool" }, ...allToolTargets.map((t) => ({ value: t, label: t }))]}
+            onChange={(v) => { setFilterToolTarget(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("toolTarget"); return ns; }); }}
+            active={filterToolTarget !== "all"}
+          />
+        )}
+        {activeExtras.has("dependency") && (
+          <ChipDropdown
+            label="Dependency"
+            value={filterDependency}
+            options={[{ value: "all", label: "Any dep" }, ...allDependencies.map((d) => ({ value: d, label: d }))]}
+            onChange={(v) => { setFilterDependency(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("dependency"); return ns; }); }}
+            active={filterDependency !== "all"}
+          />
+        )}
+        {activeExtras.has("timeRange") && (
+          <ChipDropdown
+            label="Any time"
+            value={filterTimeRange}
+            options={[
+              { value: "all", label: "Any time" },
+              { value: "24h", label: "Last 24 hours" },
+              { value: "7d", label: "Last 7 days" },
+              { value: "30d", label: "Last 30 days" },
+              { value: "90d", label: "Last 90 days" },
+            ]}
+            onChange={(v) => { setFilterTimeRange(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("timeRange"); return ns; }); }}
+            active={filterTimeRange !== "all"}
+          />
+        )}
+        {activeExtras.has("stale") && (
+          <button
+            onClick={() => { setFilterStaleOnly(false); setActiveExtras((s) => { const ns = new Set(s); ns.delete("stale"); return ns; }); }}
+            style={{
+              display: "inline-flex", alignItems: "center", gap: 8,
+              padding: "7px 12px", borderRadius: 999,
+              background: "rgba(224, 168, 0, 0.12)", border: "1px solid rgba(224, 168, 0, 0.5)",
+              color: "var(--warn)", fontSize: 12, cursor: "pointer", fontWeight: 500,
+            }}
+          >
+            Stale (&gt; 30 days)
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6L6 18M6 6l12 12" /></svg>
+          </button>
+        )}
+
+        <AddFilterChip
+          available={[
+            { key: "toolTarget", label: "Tool target" },
+            { key: "dependency", label: "Dependency" },
+            { key: "timeRange", label: "Time range" },
+            { key: "stale", label: "Stale only (>30d)" },
+          ].filter((opt) => !activeExtras.has(opt.key))}
+          onAdd={(key) => {
+            setActiveExtras((s) => new Set([...s, key]));
+            if (key === "stale") setFilterStaleOnly(true);
+          }}
         />
         <div style={{ marginLeft: "auto", display: "flex", background: "var(--bg-1)", border: "1px solid var(--border)", borderRadius: 8, padding: 3 }}>
           <button
@@ -1175,8 +1697,13 @@ export const SkillsPage = () => {
               skill={skill}
               viewMode={viewMode}
               downloadEvents={downloadEvents.filter((e) => e.skillId === skill.id)}
+              categoryColor={categoryColorMap.get(skill.category ?? "Uncategorized") ?? "var(--fg-mute)"}
+              categories={allCategoryNames}
+              platforms={allPlatforms}
               onPinToggle={handlePinToggle}
               onVisibilityToggle={handleVisibilityToggle}
+              onCategoryChange={handleCategoryChange}
+              onPlatformChange={handlePlatformChange}
               onDelete={handleDelete}
               onHistoryClick={setHistorySkill}
               onDownload={(id) => setDownloadEvents((prev) => [...prev, { skillId: id, timestamp: new Date().toISOString() }])}
