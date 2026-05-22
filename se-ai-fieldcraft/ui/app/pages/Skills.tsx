@@ -11,11 +11,14 @@ import {
   deleteSkill,
   listSkills,
   loadAnthropicKey,
+  loadDownloadEvents,
   loadSettings,
   patchSkill,
   saveSkill,
   type AppSettings,
+  type DownloadEvent,
   type Skill,
+  type SkillReference,
 } from "../../lib/storage";
 import {
   DEFAULT_ANTHROPIC_MODEL,
@@ -27,6 +30,8 @@ import { Section } from "../components/Section";
 import { Panel, Badge } from "../components/Panel";
 import { Kpi } from "../components/Kpi";
 import { PageTitle } from "../components/PageTitle";
+import { VersionHistoryModal } from "../components/VersionHistoryModal";
+import { downloadAllSkillsZip, downloadSkillZip } from "../../lib/skillDownload";
 
 function useDarkMode(): boolean {
   const [dark, setDark] = useState(
@@ -202,6 +207,7 @@ function UploadsBarChart({ skills, timeRange }: { skills: Skill[]; timeRange: st
 
 // Donut chart: skills by category
 function CategoryPieChart({ skills }: { skills: Skill[] }) {
+  const [hoveredCat, setHoveredCat] = useState<string | null>(null);
   const counts = new Map<string, number>();
   for (const s of skills) {
     const cat = s.category || "General";
@@ -255,7 +261,13 @@ function CategoryPieChart({ skills }: { skills: Skill[] }) {
         <Flex gap={12} alignItems="center">
           <svg width={88} height={88} style={{ flexShrink: 0 }}>
             {segments.map((seg, i) => (
-              <path key={i} d={seg.path} fill={seg.color}>
+              <path
+                key={i}
+                d={seg.path}
+                fill={seg.color}
+                opacity={hoveredCat && hoveredCat !== seg.cat ? 0.25 : 1}
+                style={{ transition: "opacity 120ms" }}
+              >
                 <title>{seg.cat}: {seg.count}</title>
               </path>
             ))}
@@ -265,7 +277,12 @@ function CategoryPieChart({ skills }: { skills: Skill[] }) {
           </svg>
           <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
             {entries.slice(0, 6).map(([cat, count], i) => (
-              <div key={cat} style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              <div
+                key={cat}
+                style={{ display: "flex", alignItems: "center", gap: 5, cursor: "default", opacity: hoveredCat && hoveredCat !== cat ? 0.4 : 1, transition: "opacity 120ms" }}
+                onMouseEnter={() => setHoveredCat(cat)}
+                onMouseLeave={() => setHoveredCat(null)}
+              >
                 <div style={{ width: 8, height: 8, borderRadius: 2, background: CHART_COLORS[i % CHART_COLORS.length], flexShrink: 0 }} />
                 <span style={{ color: "var(--dt-color-text-secondary)", fontSize: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {count} {cat}
@@ -279,29 +296,72 @@ function CategoryPieChart({ skills }: { skills: Skill[] }) {
   );
 }
 
+function DownloadSparkline({ events }: { events: DownloadEvent[] }) {
+  const DAYS = 14;
+  const now = Date.now();
+  const buckets = Array<number>(DAYS).fill(0);
+  for (const e of events) {
+    const dayIdx = DAYS - 1 - Math.floor((now - new Date(e.timestamp).getTime()) / 86400000);
+    if (dayIdx >= 0 && dayIdx < DAYS) buckets[dayIdx]++;
+  }
+  const max = Math.max(...buckets, 1);
+  const W = 100, H = 20;
+  const pts = buckets.map((v, i) =>
+    `${((i / (DAYS - 1)) * W).toFixed(1)},${(H - (v / max) * (H - 2)).toFixed(1)}`
+  ).join(" ");
+  return (
+    <svg width={W} height={H} style={{ display: "block", flexShrink: 0 }}>
+      <polygon points={`0,${H} ${pts} ${W},${H}`} fill="#1496FF22" />
+      <polyline points={pts} fill="none" stroke="#1496FF" strokeWidth={1.5} strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 function SkillCard({
   skill,
   categories,
+  platforms,
+  downloadEvents,
   onDelete,
   onCategoryChange,
+  onPlatformChange,
+  onPinToggle,
+  onHistoryClick,
+  onDownload,
 }: {
   skill: Skill;
   categories: string[];
+  platforms: string[];
+  downloadEvents: DownloadEvent[];
   onDelete: (id: string) => void;
   onCategoryChange: (id: string, category: string) => void;
+  onPlatformChange: (id: string, platform: string) => void;
+  onPinToggle: (id: string, pinned: boolean) => void;
+  onHistoryClick: (skill: Skill) => void;
+  onDownload: (skillId: string) => void;
 }) {
   const [editingCat, setEditingCat] = useState(false);
+  const [editingPlatform, setEditingPlatform] = useState(false);
   const isDark = useDarkMode();
   const cardBg = isDark ? "#161B27" : "#F2F4F7";
   const color = colorFor(skill.source);
+
+  const daysSinceUpdate = Math.floor(
+    (Date.now() - Date.parse(skill.versionedAt ?? skill.uploadedAt)) / 86400000
+  );
+
   return (
     <Panel
       title={skill.name}
       subtitle={skill.description}
-      accentColor={color}
+      accentColor={skill.pinned ? "#D63C3C" : color}
       badges={
         <>
+          {skill.pinned && (
+            <span title="Mandatory skill" style={{ color: "#D63C3C", fontSize: 13, lineHeight: 1 }}>!</span>
+          )}
           <Badge label={skill.source} color={color} />
+          {/* Domain / Category inline edit */}
           {editingCat ? (
             <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
               <Select
@@ -316,7 +376,6 @@ function SkillCard({
                   {categories.map((c) => (
                     <Select.Option key={c} value={c}>{c}</Select.Option>
                   ))}
-                  <Select.Option value="General">General</Select.Option>
                 </Select.Content>
               </Select>
               <button
@@ -331,14 +390,79 @@ function SkillCard({
               {skill.category && <Badge label={skill.category} />}
               <button
                 onClick={() => setEditingCat(true)}
-                title="Edit category"
+                title="Edit domain"
                 style={{ background: "none", border: "none", cursor: "pointer", color: "var(--dt-color-text-secondary)", fontSize: 11, padding: "0 2px", lineHeight: 1 }}
               >
                 ✎
               </button>
             </span>
           )}
+          {/* Platform inline edit */}
+          {editingPlatform ? (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <Select
+                value={skill.platform ?? ""}
+                onChange={(v) => {
+                  onPlatformChange(skill.id, (v as string) ?? "");
+                  setEditingPlatform(false);
+                }}
+              >
+                <Select.Trigger width="140px" />
+                <Select.Content width="content">
+                  <Select.Option value="">No platform</Select.Option>
+                  {platforms.map((p) => (
+                    <Select.Option key={p} value={p}>{p}</Select.Option>
+                  ))}
+                </Select.Content>
+              </Select>
+              <button
+                onClick={() => setEditingPlatform(false)}
+                style={{ background: "none", border: "none", cursor: "pointer", color: "var(--dt-color-text-secondary)", fontSize: 12, padding: "0 2px" }}
+              >
+                ✕
+              </button>
+            </span>
+          ) : (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+              {skill.platform && <Badge label={skill.platform} color="#4ECDC4" />}
+              <button
+                onClick={() => setEditingPlatform(true)}
+                title="Edit platform"
+                style={{ background: "none", border: "none", cursor: "pointer", color: "var(--dt-color-text-secondary)", fontSize: 11, padding: "0 2px", lineHeight: 1 }}
+              >
+                ⊕
+              </button>
+            </span>
+          )}
           {skill.model && <Badge label={skill.model} />}
+          <span
+            onClick={(e) => { e.stopPropagation(); onHistoryClick(skill); }}
+            title="View version history"
+            style={{ cursor: "pointer" }}
+          >
+            <Badge label={`v${skill.version ?? "1.0"}`} color="#9C67D7" />
+          </span>
+          {(skill.references?.length ?? 0) > 0 && (
+            <Badge label={`${skill.references!.length} ref${skill.references!.length !== 1 ? "s" : ""}`} color="#BEDF2A" />
+          )}
+          {daysSinceUpdate > 30 && (
+            <span
+              title={`Last updated ${daysSinceUpdate} days ago`}
+              style={{
+                background: "rgba(255,159,64,0.18)",
+                border: "1px solid #FF9F40",
+                color: "#FF9F40",
+                borderRadius: 3,
+                padding: "1px 5px",
+                fontSize: 10,
+                fontWeight: 600,
+                letterSpacing: 0.3,
+                whiteSpace: "nowrap",
+              }}
+            >
+              ⏱ {daysSinceUpdate}d
+            </span>
+          )}
         </>
       }
       style={{ flex: "1 1 320px", maxWidth: 480, background: cardBg }}
@@ -353,26 +477,39 @@ function SkillCard({
           ))}
         </Flex>
       )}
-      {skill.summary && (
-        <ul
-          style={{
-            margin: 0,
-            padding: "0 0 0 16px",
-            color: "var(--dt-color-text-secondary)",
-            fontSize: 12,
-            lineHeight: 1.6,
-          }}
-        >
+      {(skill.context_triggers?.length ?? 0) > 0 ? (
+        <ul style={{ margin: 0, padding: "0 0 0 16px", color: "var(--dt-color-text-secondary)", fontSize: 12, lineHeight: 1.6 }}>
+          {skill.context_triggers!.map((t, i) => <li key={i}>{t}</li>)}
+        </ul>
+      ) : skill.summary ? (
+        <ul style={{ margin: 0, padding: "0 0 0 16px", color: "var(--dt-color-text-secondary)", fontSize: 12, lineHeight: 1.6 }}>
           {skill.summary.split("\n").filter(Boolean).map((line, i) => (
             <li key={i}>{line.startsWith("• ") ? line.slice(2) : line}</li>
           ))}
         </ul>
-      )}
-      <Flex
-        justifyContent="space-between"
-        alignItems="center"
-        style={{ marginTop: 4 }}
-      >
+      ) : null}
+      <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "3px 10px", fontSize: 11, marginTop: 4 }}>
+        <span style={{ color: "#BEDF2A", fontWeight: 700, fontSize: 10, letterSpacing: 0.5, textTransform: "uppercase" }}>Token Weight</span>
+        <span style={{ color: "var(--dt-color-text-primary)" }}>
+          ~{(skill.token_weight ?? computeTokenWeight(skill.content)).toLocaleString()} tokens
+        </span>
+        <span style={{ color: "#1496FF", fontWeight: 700, fontSize: 10, letterSpacing: 0.5, textTransform: "uppercase" }}>Tool Targets</span>
+        <span style={{ color: "var(--dt-color-text-primary)" }}>
+          {(skill.tool_targets?.length ?? 0) > 0 ? skill.tool_targets!.join(", ") : "None"}
+        </span>
+        <span style={{ color: "#73BE28", fontWeight: 700, fontSize: 10, letterSpacing: 0.5, textTransform: "uppercase" }}>Dependencies</span>
+        <span style={{ color: "var(--dt-color-text-primary)" }}>
+          {(skill.depends_on?.length ?? 0) > 0 ? skill.depends_on!.join(", ") : "None"}
+        </span>
+        <span style={{ color: "#9C67D7", fontWeight: 700, fontSize: 10, letterSpacing: 0.5, textTransform: "uppercase" }}>Downloads</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ color: "var(--dt-color-text-primary)", fontFamily: "monospace", fontSize: 12, minWidth: 24 }}>
+            {downloadEvents.length}
+          </span>
+          {downloadEvents.length > 0 && <DownloadSparkline events={downloadEvents} />}
+        </div>
+      </div>
+      <Flex flexDirection="column" gap={6} style={{ marginTop: 4 }}>
         <Text color="secondary" style={{ fontSize: 11 }}>
           {new Date(skill.uploadedAt).toLocaleString()} · {skill.bodyLineCount} lines ·{" "}
           {bytes(skill.content.length)}
@@ -380,6 +517,20 @@ function SkillCard({
         <Flex gap={6}>
           <Button as={Link} to={`/skills/${skill.id}`} variant="default">
             Details →
+          </Button>
+          <Button variant="default" onClick={() => {
+            downloadSkillZip(skill);
+            onDownload(skill.id);
+          }}>
+            ↓ Download
+          </Button>
+          <Button
+            variant="default"
+            onClick={() => onPinToggle(skill.id, !skill.pinned)}
+            title={skill.pinned ? "Unmark as mandatory" : "Mark as mandatory"}
+            style={{ color: skill.pinned ? "#D63C3C" : undefined, borderColor: skill.pinned ? "#D63C3C" : undefined }}
+          >
+            {skill.pinned ? "! Unpin" : "📌 Pin"}
           </Button>
           <Button
             variant="emphasized"
@@ -411,12 +562,22 @@ export const SkillsPage = () => {
   const [customSource, setCustomSource] = useState("");
   const [filterSource, setFilterSource] = useState<string>("all");
   const [filterCategory, setFilterCategory] = useState<string>("all");
+  const [filterPlatform, setFilterPlatform] = useState<string>("all");
+  const [filterToolTarget, setFilterToolTarget] = useState<string>("all");
+  const [filterDependency, setFilterDependency] = useState<string>("all");
+  const [backfilling, setBackfilling] = useState(false);
+  const [maxTokenWeightFilter, setMaxTokenWeightFilter] = useState<number>(0);
   const [timeRange, setTimeRange] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [debugLog, setDebugLog] = useState<string[]>([]);
   const [showDebug, setShowDebug] = useState(false);
   const [savingCategory, setSavingCategory] = useState<string | null>(null);
   const [recursive, setRecursive] = useState(false);
+  const [historySkill, setHistorySkill] = useState<Skill | null>(null);
+  const [downloadEvents, setDownloadEvents] = useState<DownloadEvent[]>([]);
+  const [showDownloadAllConfirm, setShowDownloadAllConfirm] = useState(false);
+  const [downloadingAll, setDownloadingAll] = useState(false);
+  const [downloadAllProgress, setDownloadAllProgress] = useState<[number, number] | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const log = useCallback((msg: string) => {
@@ -464,6 +625,9 @@ export const SkillsPage = () => {
         setAnthropicKey(k);
       })
       .catch((e) => log(`Anthropic key load failed: ${String(e)}`));
+    loadDownloadEvents()
+      .then(setDownloadEvents)
+      .catch((e) => log(`Download events load failed: ${String(e)}`));
     refresh();
   }, [refresh, log]);
 
@@ -491,6 +655,19 @@ export const SkillsPage = () => {
         return true;
       });
       log(`Matched ${skillFiles.length} SKILL.md file(s) (recursive=${recursive})`);
+
+      // Build map: skill folder path → reference files
+      const referencesByFolder = new Map<string, FileWithPath[]>();
+      for (const f of all) {
+        const p = f.webkitRelativePath || f.name;
+        const refIdx = p.toLowerCase().indexOf("/references/");
+        if (refIdx !== -1) {
+          const folder = p.slice(0, refIdx);
+          if (!referencesByFolder.has(folder)) referencesByFolder.set(folder, []);
+          referencesByFolder.get(folder)!.push(f);
+        }
+      }
+      log(`Found reference files in ${referencesByFolder.size} folder(s)`);
 
       if (skillFiles.length === 0) {
         pushToast(
@@ -524,6 +701,23 @@ export const SkillsPage = () => {
           const toolTargets = scanToolTargets(text);
           log(`    token_weight=${tokenWeight}, tool_targets=[${toolTargets.join(", ")}]`);
 
+          // Collect references/ files for this skill's folder
+          const skillFolder = path.split("/").slice(0, -1).join("/");
+          const refFiles = referencesByFolder.get(skillFolder) ?? [];
+          const references: SkillReference[] = [];
+          for (const rf of refFiles) {
+            const rfPath = rf.webkitRelativePath || rf.name;
+            try {
+              const rfContent = await rf.text();
+              const rfFilename = rfPath.split("/").pop() ?? rfPath;
+              const rfRelPath = rfPath.replace(`${skillFolder}/references/`, "");
+              references.push({ filename: rfFilename, path: rfRelPath, content: rfContent });
+            } catch (e) {
+              log(`    ⚠ failed to read reference ${rfPath}: ${String(e)}`);
+            }
+          }
+          if (references.length > 0) log(`    ${references.length} reference file(s) found`);
+
           const skill: Skill = {
             id: "",
             name: parsed.name,
@@ -541,6 +735,7 @@ export const SkillsPage = () => {
             tool_targets: toolTargets,
             context_triggers: [],
             depends_on: [],
+            references,
           };
           log(`    calling saveSkill(${parsed.name})…`);
           const saved = await saveSkill(skill);
@@ -564,6 +759,7 @@ export const SkillsPage = () => {
               ]);
               log(`    ✓ enriched: ${triggers.length} trigger(s), ${deps.length} dep(s)`);
               await patchSkill({ ...saved, context_triggers: triggers, depends_on: deps });
+              // version bump is applied inside patchSkill
             } catch (e) {
               log(`    ⚠ enrichment failed (skill saved without enrichment): ${String(e)}`);
             }
@@ -614,8 +810,8 @@ export const SkillsPage = () => {
       try {
         const skill = skills.find((s) => s.id === id);
         if (!skill) return;
-        await patchSkill({ ...skill, category });
-        setSkills((prev) => prev.map((s) => s.id === id ? { ...s, category } : s));
+        const patched = await patchSkill({ ...skill, category });
+        setSkills((prev) => prev.map((s) => s.id === id ? patched : s));
       } catch (e) {
         pushToast("error", `Category update failed: ${String(e)}`);
       } finally {
@@ -624,6 +820,71 @@ export const SkillsPage = () => {
     },
     [skills, pushToast]
   );
+
+  const handlePlatformChange = useCallback(
+    async (id: string, platform: string) => {
+      try {
+        const skill = skills.find((s) => s.id === id);
+        if (!skill) return;
+        const patched = await patchSkill({ ...skill, platform: platform || undefined });
+        setSkills((prev) => prev.map((s) => s.id === id ? patched : s));
+      } catch (e) {
+        pushToast("error", `Platform update failed: ${String(e)}`);
+      }
+    },
+    [skills, pushToast]
+  );
+
+  const handlePinToggle = useCallback(
+    async (id: string, pinned: boolean) => {
+      try {
+        const skill = skills.find((s) => s.id === id);
+        if (!skill) return;
+        const patched = await patchSkill({ ...skill, pinned });
+        setSkills((prev) => prev.map((s) => s.id === id ? patched : s));
+      } catch (e) {
+        pushToast("error", `Pin update failed: ${String(e)}`);
+      }
+    },
+    [skills, pushToast]
+  );
+
+  const handleBackfillTools = useCallback(async () => {
+    setBackfilling(true);
+    let updated = 0;
+    try {
+      for (const skill of skills) {
+        if ((skill.tool_targets?.length ?? 0) > 0) continue;
+        const targets = scanToolTargets(skill.content);
+        if (targets.length === 0) continue;
+        const patched = await patchSkill({ ...skill, tool_targets: targets });
+        setSkills((prev) => prev.map((s) => s.id === skill.id ? patched : s));
+        updated++;
+      }
+      pushToast("success", updated > 0 ? `Backfilled tool targets on ${updated} skill(s).` : "All skills already have tool targets (or none detected).");
+    } catch (e) {
+      pushToast("error", `Backfill failed: ${String(e)}`);
+    } finally {
+      setBackfilling(false);
+    }
+  }, [skills, pushToast]);
+
+  const handleDownloadAll = async () => {
+    setShowDownloadAllConfirm(false);
+    setDownloadingAll(true);
+    setDownloadAllProgress([0, skills.length]);
+    try {
+      await downloadAllSkillsZip(skills, (done, total) => setDownloadAllProgress([done, total]));
+      const ts = new Date().toISOString();
+      setDownloadEvents((prev) => [...prev, ...skills.map((s) => ({ skillId: s.id, timestamp: ts }))]);
+      pushToast("success", `Downloaded ${skills.length} skill${skills.length !== 1 ? "s" : ""} as ZIP.`);
+    } catch (e) {
+      pushToast("error", `Download failed: ${String(e)}`);
+    } finally {
+      setDownloadingAll(false);
+      setDownloadAllProgress(null);
+    }
+  };
 
   const sourceCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -639,22 +900,47 @@ export const SkillsPage = () => {
     return Array.from(cats).sort();
   }, [skills]);
 
+  const allToolTargets = useMemo(() => {
+    const targets = new Set<string>();
+    for (const s of skills) for (const t of (s.tool_targets ?? [])) targets.add(t);
+    return Array.from(targets).sort();
+  }, [skills]);
+
+  const allDependencies = useMemo(() => {
+    const deps = new Set<string>();
+    for (const s of skills) for (const d of (s.depends_on ?? [])) deps.add(d);
+    return Array.from(deps).sort();
+  }, [skills]);
+
+  const maxTokenWeightInSkills = useMemo(() => {
+    return Math.max(1000, ...skills.map((s) => s.token_weight ?? computeTokenWeight(s.content)));
+  }, [skills]);
+
   const filteredSkills = useMemo(() => {
     const cutoff = timeRangeMs(timeRange);
     const now = Date.now();
-    return skills.filter((s) => {
+    const filtered = skills.filter((s) => {
       if (filterSource !== "all" && s.source !== filterSource) return false;
       if (filterCategory !== "all" && (s.category ?? "General") !== filterCategory) return false;
+      if (filterPlatform !== "all" && (s.platform ?? "") !== filterPlatform) return false;
+      if (filterToolTarget !== "all" && !(s.tool_targets ?? []).includes(filterToolTarget)) return false;
+      if (filterDependency !== "all" && !(s.depends_on ?? []).includes(filterDependency)) return false;
+      if (maxTokenWeightFilter > 0) {
+        const tw = s.token_weight ?? computeTokenWeight(s.content);
+        if (tw > maxTokenWeightFilter) return false;
+      }
       if (cutoff !== null && now - new Date(s.uploadedAt).getTime() > cutoff) return false;
       if (search) {
         const needle = search.toLowerCase();
         const hay =
-          `${s.name} ${s.description} ${s.summary} ${s.tags.join(" ")} ${s.tools.join(" ")} ${s.category ?? ""}`.toLowerCase();
+          `${s.name} ${s.description} ${s.summary} ${(s.context_triggers ?? []).join(" ")} ${s.tags.join(" ")} ${s.tools.join(" ")} ${s.category ?? ""} ${s.platform ?? ""}`.toLowerCase();
         if (!hay.includes(needle)) return false;
       }
       return true;
     });
-  }, [skills, filterSource, filterCategory, timeRange, search]);
+    // Pinned skills always sort first
+    return filtered.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+  }, [skills, filterSource, filterCategory, filterPlatform, filterToolTarget, filterDependency, maxTokenWeightFilter, timeRange, search]);
 
   const inputStyle: React.CSSProperties = {
     background: "var(--dt-color-background-input-default)",
@@ -667,66 +953,21 @@ export const SkillsPage = () => {
   };
 
   const allCategories = useMemo(() => {
-    const cats = new Set<string>(availableCategories);
+    const cats = new Set<string>(["General", ...availableCategories]);
+    for (const c of (settings?.customCategories ?? [])) cats.add(c);
     return Array.from(cats).sort();
-  }, [availableCategories]);
+  }, [availableCategories, settings]);
+
+  const allPlatforms = useMemo(() => {
+    const plats = new Set<string>();
+    for (const s of skills) if (s.platform) plats.add(s.platform);
+    for (const p of (settings?.customPlatforms ?? [])) plats.add(p);
+    return Array.from(plats).sort();
+  }, [skills, settings]);
 
   return (
     <Flex flexDirection="column" padding={24} gap={20}>
       <PageTitle title="Skills Catalog" />
-
-      {/* Filter bar */}
-      <Flex gap={8} alignItems="center" flexWrap="wrap">
-        <Select
-          value={filterSource}
-          onChange={(v) => setFilterSource((v as string) ?? "all")}
-        >
-          <Select.Trigger width="160px" />
-          <Select.Content width="content">
-            <Select.Option value="all">All sources</Select.Option>
-            {Array.from(sourceCounts.keys()).map((s) => (
-              <Select.Option key={s} value={s}>
-                {s} ({sourceCounts.get(s)})
-              </Select.Option>
-            ))}
-          </Select.Content>
-        </Select>
-
-        <Select
-          value={filterCategory}
-          onChange={(v) => setFilterCategory((v as string) ?? "all")}
-        >
-          <Select.Trigger width="160px" />
-          <Select.Content width="content">
-            <Select.Option value="all">All categories</Select.Option>
-            {availableCategories.map((c) => (
-              <Select.Option key={c} value={c}>{c}</Select.Option>
-            ))}
-          </Select.Content>
-        </Select>
-
-        <Select
-          value={timeRange}
-          onChange={(v) => setTimeRange((v as string) ?? "all")}
-        >
-          <Select.Trigger width="160px" />
-          <Select.Content width="content">
-            {TIME_RANGE_OPTIONS.map((opt) => (
-              <Select.Option key={opt.value} value={opt.value}>{opt.label}</Select.Option>
-            ))}
-          </Select.Content>
-        </Select>
-
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search…"
-          style={{ ...inputStyle, minWidth: 200 }}
-        />
-        <Button variant="accent" onClick={refresh} disabled={loading}>
-          Refresh
-        </Button>
-      </Flex>
 
       {/* Toasts */}
       {toasts.length > 0 && (
@@ -758,7 +999,7 @@ export const SkillsPage = () => {
         <Kpi
           label="Total Skills"
           value={skills.length}
-          hint={loading ? "Loading…" : `${filteredSkills.length} after filters`}
+          hint={loading ? "Loading…" : `across ${sourceCounts.size} source${sourceCounts.size !== 1 ? "s" : ""}`}
           accent="#1496FF"
         />
         <Kpi
@@ -767,6 +1008,46 @@ export const SkillsPage = () => {
           hint={Array.from(sourceCounts.keys()).slice(0, 2).join(", ") || "—"}
           accent="#9C67D7"
         />
+        {/* Total Downloads KPI with sparkline */}
+        {(() => {
+          const DAYS = 14, now = Date.now();
+          const buckets = Array<number>(DAYS).fill(0);
+          for (const e of downloadEvents) {
+            const di = DAYS - 1 - Math.floor((now - new Date(e.timestamp).getTime()) / 86400000);
+            if (di >= 0 && di < DAYS) buckets[di]++;
+          }
+          const max = Math.max(...buckets, 1);
+          const W = 120, H = 28;
+          const pts = buckets.map((v, i) =>
+            `${((i / (DAYS - 1)) * W).toFixed(1)},${(H - (v / max) * (H - 2)).toFixed(1)}`
+          ).join(" ");
+          return (
+            <div style={{
+              background: "var(--dt-color-background-container-default)",
+              border: "1px solid var(--dt-color-border-default)",
+              borderLeft: "3px solid #BEDF2A",
+              borderRadius: 6, padding: "12px 16px",
+              flex: "1 1 160px", minWidth: 140,
+              display: "flex", flexDirection: "column", gap: 4,
+            }}>
+              <span style={{ color: "var(--dt-color-text-secondary)", fontSize: 10, fontWeight: 500, letterSpacing: 1.5, textTransform: "uppercase" }}>
+                Total Downloads
+              </span>
+              <span style={{ color: "var(--dt-color-text-primary)", fontSize: 24, fontWeight: 600, lineHeight: 1.1 }}>
+                {downloadEvents.length}
+              </span>
+              <span style={{ color: "var(--dt-color-text-secondary)", fontSize: 11 }}>
+                {downloadEvents.length > 0 ? `last: ${new Date(downloadEvents[downloadEvents.length - 1].timestamp).toLocaleDateString()}` : "none yet"}
+              </span>
+              {downloadEvents.length > 0 && (
+                <svg width={W} height={H} style={{ marginTop: 2 }}>
+                  <polygon points={`0,${H} ${pts} ${W},${H}`} fill="#BEDF2A22" />
+                  <polyline points={pts} fill="none" stroke="#BEDF2A" strokeWidth={1.5} strokeLinejoin="round" />
+                </svg>
+              )}
+            </div>
+          );
+        })()}
         <UploadsBarChart skills={skills} timeRange={timeRange} />
         <CategoryPieChart skills={skills} />
       </Flex>
@@ -891,6 +1172,119 @@ export const SkillsPage = () => {
       {/* Catalog */}
       <Section title="Skill Catalog" />
 
+      {/* Filter bar */}
+      <Flex flexDirection="column" gap={8}>
+        <Flex gap={8} alignItems="center" flexWrap="wrap">
+          <Select value={filterSource} onChange={(v) => setFilterSource((v as string) ?? "all")}>
+            <Select.Trigger width="160px" />
+            <Select.Content width="content">
+              <Select.Option value="all">All sources</Select.Option>
+              {Array.from(sourceCounts.keys()).map((s) => (
+                <Select.Option key={s} value={s}>{s} ({sourceCounts.get(s)})</Select.Option>
+              ))}
+            </Select.Content>
+          </Select>
+
+          <Select value={filterCategory} onChange={(v) => setFilterCategory((v as string) ?? "all")}>
+            <Select.Trigger width="160px" />
+            <Select.Content width="content">
+              <Select.Option value="all">All categories</Select.Option>
+              {availableCategories.map((c) => (
+                <Select.Option key={c} value={c}>{c}</Select.Option>
+              ))}
+            </Select.Content>
+          </Select>
+
+          <Select value={timeRange} onChange={(v) => setTimeRange((v as string) ?? "all")}>
+            <Select.Trigger width="160px" />
+            <Select.Content width="content">
+              {TIME_RANGE_OPTIONS.map((opt) => (
+                <Select.Option key={opt.value} value={opt.value}>{opt.label}</Select.Option>
+              ))}
+            </Select.Content>
+          </Select>
+
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search…"
+            style={{ ...inputStyle, minWidth: 200 }}
+          />
+          <Button variant="accent" onClick={refresh} disabled={loading}>Refresh</Button>
+          <Button
+            variant="default"
+            onClick={handleBackfillTools}
+            disabled={backfilling || skills.length === 0}
+            title="Re-scan all skills with empty tool targets"
+          >
+            {backfilling ? "Backfilling…" : "⚙ Backfill Tools"}
+          </Button>
+          <Button
+            variant="default"
+            onClick={() => setShowDownloadAllConfirm(true)}
+            disabled={skills.length === 0 || downloadingAll}
+            title="Download all skills as ZIP"
+          >
+            {downloadingAll && downloadAllProgress
+              ? `📦 ${downloadAllProgress[0]}/${downloadAllProgress[1]}`
+              : "📦 Download All"}
+          </Button>
+        </Flex>
+
+        <Flex gap={8} alignItems="center" flexWrap="wrap">
+          <Select value={filterPlatform} onChange={(v) => setFilterPlatform((v as string) ?? "all")}>
+            <Select.Trigger width="160px" />
+            <Select.Content width="content">
+              <Select.Option value="all">All platforms</Select.Option>
+              {allPlatforms.map((p) => (
+                <Select.Option key={p} value={p}>{p}</Select.Option>
+              ))}
+            </Select.Content>
+          </Select>
+
+          <Select value={filterToolTarget} onChange={(v) => setFilterToolTarget((v as string) ?? "all")}>
+            <Select.Trigger width="180px" />
+            <Select.Content width="content">
+              <Select.Option value="all">All tool targets</Select.Option>
+              {allToolTargets.map((t) => (
+                <Select.Option key={t} value={t}>{t}</Select.Option>
+              ))}
+            </Select.Content>
+          </Select>
+
+          <Select value={filterDependency} onChange={(v) => setFilterDependency((v as string) ?? "all")}>
+            <Select.Trigger width="200px" />
+            <Select.Content width="content">
+              <Select.Option value="all">All dependencies</Select.Option>
+              {allDependencies.map((d) => (
+                <Select.Option key={d} value={d}>{d}</Select.Option>
+              ))}
+            </Select.Content>
+          </Select>
+
+          <Flex alignItems="center" gap={8}>
+            <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)", whiteSpace: "nowrap" }}>
+              Max token weight:
+            </Text>
+            <input
+              type="range"
+              min={0}
+              max={maxTokenWeightInSkills}
+              step={100}
+              value={maxTokenWeightFilter === 0 ? maxTokenWeightInSkills : maxTokenWeightFilter}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setMaxTokenWeightFilter(v >= maxTokenWeightInSkills ? 0 : v);
+              }}
+              style={{ width: 140, accentColor: "#BEDF2A", cursor: "pointer" }}
+            />
+            <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)", fontFamily: "monospace", minWidth: 80 }}>
+              {maxTokenWeightFilter === 0 ? "no limit" : `≤ ${maxTokenWeightFilter.toLocaleString()}`}
+            </Text>
+          </Flex>
+        </Flex>
+      </Flex>
+
       {loading ? (
         <ProgressBar aria-label="Loading skills…" />
       ) : filteredSkills.length === 0 ? (
@@ -916,11 +1310,47 @@ export const SkillsPage = () => {
               key={skill.id}
               skill={skill}
               categories={allCategories}
+              platforms={allPlatforms}
+              downloadEvents={downloadEvents.filter((e) => e.skillId === skill.id)}
               onDelete={handleDelete}
               onCategoryChange={handleCategoryChange}
+              onPlatformChange={handlePlatformChange}
+              onPinToggle={handlePinToggle}
+              onHistoryClick={setHistorySkill}
+              onDownload={(id) => setDownloadEvents((prev) => [...prev, { skillId: id, timestamp: new Date().toISOString() }])}
             />
           ))}
         </Flex>
+      )}
+      {historySkill && (
+        <VersionHistoryModal skill={historySkill} onClose={() => setHistorySkill(null)} />
+      )}
+
+      {downloadingAll && downloadAllProgress && (
+        <div style={{ position: "fixed", bottom: 24, right: 24, zIndex: 900, background: "#0d0f14", border: "1px solid #2a2d38", borderTop: "3px solid #1496FF", borderRadius: 8, padding: "16px 24px", minWidth: 240 }}>
+          <Text style={{ fontSize: 13, fontWeight: 600, color: "#1496FF", marginBottom: 8 }}>
+            Building ZIP… {downloadAllProgress[0]}/{downloadAllProgress[1]}
+          </Text>
+          <ProgressBar aria-label="Generating ZIP…" />
+        </div>
+      )}
+
+      {showDownloadAllConfirm && (
+        <div
+          style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.75)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center" }}
+          onClick={(e) => { if (e.target === e.currentTarget) setShowDownloadAllConfirm(false); }}
+        >
+          <div style={{ background: "#0d0f14", border: "1px solid #2a2d38", borderTop: "3px solid #1496FF", borderRadius: 8, padding: 28, maxWidth: 480, width: "90vw", display: "flex", flexDirection: "column", gap: 16 }}>
+            <span style={{ color: "#1496FF", fontSize: 15, fontWeight: 700, letterSpacing: 0.5 }}>📦 Download All Skills</span>
+            <Text color="secondary" style={{ fontSize: 13 }}>
+              This will generate a single ZIP archive containing all <strong style={{ color: "var(--dt-color-text-primary)" }}>{skills.length} skill{skills.length !== 1 ? "s" : ""}</strong>, each with its <code>SKILL.md</code>, <code>README.md</code>, and any reference files. This may take a moment.
+            </Text>
+            <Flex gap={8} justifyContent="flex-end">
+              <Button variant="default" onClick={() => setShowDownloadAllConfirm(false)}>Cancel</Button>
+              <Button variant="accent" onClick={handleDownloadAll}>Confirm Download</Button>
+            </Flex>
+          </div>
+        </div>
       )}
     </Flex>
   );

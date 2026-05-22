@@ -7,6 +7,7 @@ import { PageTitle } from "../components/PageTitle";
 import { Markdown, ProgressBar } from "@dynatrace/strato-components/content";
 import {
   listSkills,
+  loadAnthropicKey,
   loadPrompts,
   loadSettings,
   savePrompts,
@@ -16,6 +17,12 @@ import {
   type Section as PromptSection,
   type Skill,
 } from "../../lib/storage";
+import {
+  DEFAULT_ANTHROPIC_MODEL,
+  recommendSkills,
+  type SkillRecommendation,
+  type EnrichConfig,
+} from "../../lib/anthropicEnrich";
 import { STARTER_SECTIONS } from "../../lib/starterPrompt";
 import { Section } from "../components/Section";
 import { Panel } from "../components/Panel";
@@ -319,6 +326,12 @@ export const SystemPromptPage = () => {
   const [skillsTableLoading, setSkillsTableLoading] = useState(false);
   const [tableSort, setTableSort] = useState<"none" | "asc" | "desc">("none");
   const [addedSkillId, setAddedSkillId] = useState<string | null>(null);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<Set<string>>(new Set());
+  const [recommendations, setRecommendations] = useState<SkillRecommendation[]>([]);
+  const [recommendLoading, setRecommendLoading] = useState(false);
+  const [recommendError, setRecommendError] = useState<string | null>(null);
+  const [anthropicKey, setAnthropicKey] = useState<string | null>(null);
+  const autoRecommendTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [dropPosition, setDropPosition] = useState<"above" | "below" | null>(null);
@@ -360,6 +373,10 @@ export const SystemPromptPage = () => {
     loadSettings()
       .then(setSettings)
       .catch((e) => console.error("[SystemPrompt] load settings:", e));
+
+    loadAnthropicKey()
+      .then(setAnthropicKey)
+      .catch(() => {});
   }, []);
 
   const addSection = () =>
@@ -439,6 +456,78 @@ export const SystemPromptPage = () => {
     setAddedSkillId(skill.id);
     setTimeout(() => setAddedSkillId(null), 1500);
   };
+
+  const addSelectedSkills = () => {
+    const toAdd = skillsTable.filter((s) => selectedSkillIds.has(s.id));
+    for (const skill of toAdd) addSkillToSection(skill);
+    setSelectedSkillIds(new Set());
+  };
+
+  const toggleSelectSkill = (id: string) => {
+    setSelectedSkillIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = (ids: string[]) => {
+    setSelectedSkillIds((prev) => {
+      if (ids.every((id) => prev.has(id))) return new Set();
+      return new Set(ids);
+    });
+  };
+
+  const handleRecommend = useCallback(async () => {
+    if (!anthropicKey) {
+      setRecommendError("Anthropic API key not configured. Add it in Settings.");
+      return;
+    }
+    const tasksSection = sections.find((s) => s.name.toLowerCase() === "tasks");
+    const tasksContent = tasksSection?.content?.trim() ?? "";
+    if (!tasksContent) {
+      setRecommendError("The Tasks section is empty. Add some task context first.");
+      return;
+    }
+    setRecommendLoading(true);
+    setRecommendError(null);
+    try {
+      let skills = skillsTable;
+      if (skills.length === 0) {
+        skills = await listSkills();
+        setSkillsTable(skills);
+      }
+      const config: EnrichConfig = {
+        apiKey: anthropicKey,
+        model: settings?.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL,
+      };
+      const results = await recommendSkills(
+        tasksContent,
+        skills.map((s) => ({ id: s.id, name: s.name, context_triggers: s.context_triggers ?? [] })),
+        config
+      );
+      setRecommendations(results);
+      if (results.length === 0) setRecommendError("No matching skills found for the current task context.");
+    } catch (e) {
+      setRecommendError(`Recommendation failed: ${String(e)}`);
+    } finally {
+      setRecommendLoading(false);
+    }
+  }, [anthropicKey, sections, skillsTable, settings]);
+
+  // Auto-recommend: debounce Tasks section changes when autoRecommend is enabled
+  useEffect(() => {
+    if (!settings?.autoRecommend || !anthropicKey) return;
+    const tasksSection = sections.find((s) => s.name.toLowerCase() === "tasks");
+    if (!tasksSection?.content?.trim()) return;
+    if (autoRecommendTimer.current) clearTimeout(autoRecommendTimer.current);
+    autoRecommendTimer.current = setTimeout(() => {
+      handleRecommend();
+    }, 2000);
+    return () => {
+      if (autoRecommendTimer.current) clearTimeout(autoRecommendTimer.current);
+    };
+  }, [sections, settings?.autoRecommend, anthropicKey, handleRecommend]);
 
   const fetchClaudeMdFromApi = async () => {
     if (!settings?.apiToken) {
@@ -660,6 +749,15 @@ export const SystemPromptPage = () => {
           >
             {showSkillsTable ? "Hide Skills" : "View Skills"}
           </Button>
+          <Button
+            variant="emphasized"
+            style={{ ...BTN_BORDER, borderColor: "#9C67D7" }}
+            onClick={handleRecommend}
+            disabled={recommendLoading || !anthropicKey}
+            title={anthropicKey ? "Recommend skills based on Tasks section content" : "Configure Anthropic API key in Settings first"}
+          >
+            {recommendLoading ? "Analyzing…" : "✦ Make Recommendation"}
+          </Button>
           <Button variant="accent" style={BTN_BORDER} onClick={downloadClaudeMd}>
             Download CLAUDE.md
           </Button>
@@ -730,77 +828,239 @@ export const SystemPromptPage = () => {
                     const cb = (b.category ?? "General").toLowerCase();
                     return tableSort === "asc" ? ca.localeCompare(cb) : cb.localeCompare(ca);
                   });
+              const allIds = sortedSkills.map((s) => s.id);
+              const allSelected = allIds.length > 0 && allIds.every((id) => selectedSkillIds.has(id));
               return (
-                <div style={{ overflowX: "auto" }}>
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-                    <thead>
-                      <tr style={{ background: "var(--dt-color-background-base-default)" }}>
-                        <th style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10 }}>Name</th>
-                        <th
-                          style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10, cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
-                          onClick={() => setTableSort((s) => s === "none" ? "asc" : s === "asc" ? "desc" : "none")}
-                          title="Click to sort by category"
-                        >
-                          Category {tableSort === "asc" ? "▲" : tableSort === "desc" ? "▼" : "↕"}
-                        </th>
-                        <th style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10 }}>Source</th>
-                        <th style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10 }}>Description</th>
-                        <th style={{ padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)" }} />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sortedSkills.map((skill) => {
-                        const srcColor = colorFor(skill.source);
-                        const wasAdded = addedSkillId === skill.id;
-                        return (
-                          <tr key={skill.id} style={{ borderBottom: "1px solid var(--dt-color-border-default)" }}>
-                            <td style={{ padding: "6px 10px", fontWeight: 600 }}>
-                              <Link to={`/skills/${skill.id}`} style={{ color: "#1496FF", textDecoration: "none" }}>
-                                {skill.name}
-                              </Link>
-                            </td>
-                            <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.category ?? "General"}</td>
-                            <td style={{ padding: "4px 10px" }}>
-                              <span style={{
-                                display: "inline-block",
-                                background: `${srcColor}22`,
-                                border: `1px solid ${srcColor}55`,
-                                color: srcColor,
-                                borderRadius: 4,
-                                padding: "2px 8px",
-                                fontSize: 11,
-                                fontWeight: 600,
-                              }}>
-                                {skill.source}
-                              </span>
-                            </td>
-                            <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.description.slice(0, 100)}{skill.description.length > 100 ? "…" : ""}</td>
-                            <td style={{ padding: "4px 10px", whiteSpace: "nowrap" }}>
-                              <button
-                                onClick={() => addSkillToSection(skill)}
-                                title="Add to Tasks section"
-                                style={{
-                                  background: wasAdded ? "#73BE2822" : "var(--dt-color-background-base-default)",
-                                  border: `1px solid ${wasAdded ? "#73BE28" : "var(--dt-color-border-default)"}`,
-                                  color: wasAdded ? "#73BE28" : "var(--dt-color-text-secondary)",
+                <div>
+                  {selectedSkillIds.size > 0 && (
+                    <Flex gap={8} alignItems="center" style={{ marginBottom: 8 }}>
+                      <button
+                        onClick={addSelectedSkills}
+                        style={{
+                          background: "#1496FF22",
+                          border: "1px solid #1496FF",
+                          color: "#1496FF",
+                          borderRadius: 4,
+                          padding: "4px 12px",
+                          fontSize: 12,
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        + Add Selected ({selectedSkillIds.size})
+                      </button>
+                      <button
+                        onClick={() => setSelectedSkillIds(new Set())}
+                        style={{ background: "none", border: "none", color: "var(--dt-color-text-secondary)", cursor: "pointer", fontSize: 12 }}
+                      >
+                        Clear
+                      </button>
+                    </Flex>
+                  )}
+                  <div style={{ overflowX: "auto" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                      <thead>
+                        <tr style={{ background: "var(--dt-color-background-base-default)" }}>
+                          <th style={{ padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", width: 32 }}>
+                            <input
+                              type="checkbox"
+                              checked={allSelected}
+                              onChange={() => toggleSelectAll(allIds)}
+                              style={{ cursor: "pointer" }}
+                              title={allSelected ? "Deselect all" : "Select all"}
+                            />
+                          </th>
+                          <th style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10 }}>Name</th>
+                          <th
+                            style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10, cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
+                            onClick={() => setTableSort((s) => s === "none" ? "asc" : s === "asc" ? "desc" : "none")}
+                            title="Click to sort by category"
+                          >
+                            Category {tableSort === "asc" ? "▲" : tableSort === "desc" ? "▼" : "↕"}
+                          </th>
+                          <th style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10 }}>Source</th>
+                          <th style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10, width: "100%" }}>Context Triggers</th>
+                          <th style={{ padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)" }} />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sortedSkills.map((skill) => {
+                          const srcColor = colorFor(skill.source);
+                          const wasAdded = addedSkillId === skill.id;
+                          const isSelected = selectedSkillIds.has(skill.id);
+                          const isPinned = skill.pinned;
+                          return (
+                            <tr
+                              key={skill.id}
+                              style={{
+                                borderBottom: "1px solid var(--dt-color-border-default)",
+                                background: isSelected ? "rgba(20,150,255,0.06)" : undefined,
+                              }}
+                            >
+                              <td style={{ padding: "6px 10px" }}>
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={() => toggleSelectSkill(skill.id)}
+                                  style={{ cursor: "pointer" }}
+                                />
+                              </td>
+                              <td style={{ padding: "6px 10px", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                {isPinned && (
+                                  <span title="Mandatory skill" style={{ color: "#D63C3C", marginRight: 4, fontSize: 12 }}>!</span>
+                                )}
+                                <Link to={`/skills/${skill.id}`} style={{ color: "#1496FF", textDecoration: "none" }}>
+                                  {skill.name}
+                                </Link>
+                              </td>
+                              <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.category ?? "General"}</td>
+                              <td style={{ padding: "4px 10px" }}>
+                                <span style={{
+                                  display: "inline-block",
+                                  background: `${srcColor}22`,
+                                  border: `1px solid ${srcColor}55`,
+                                  color: srcColor,
                                   borderRadius: 4,
                                   padding: "2px 8px",
                                   fontSize: 11,
-                                  cursor: "pointer",
-                                  transition: "all 200ms",
-                                }}
-                              >
-                                {wasAdded ? "✓ Added" : "+ Add"}
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                                  fontWeight: 600,
+                                }}>
+                                  {skill.source}
+                                </span>
+                              </td>
+                              <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)", fontSize: 11 }}>
+                                {(skill.context_triggers?.length ?? 0) > 0
+                                  ? skill.context_triggers!.join("; ")
+                                  : <span style={{ opacity: 0.4 }}>—</span>}
+                              </td>
+                              <td style={{ padding: "4px 10px", whiteSpace: "nowrap" }}>
+                                <button
+                                  onClick={() => addSkillToSection(skill)}
+                                  title="Add to Tasks section"
+                                  style={{
+                                    background: wasAdded ? "#73BE2822" : "var(--dt-color-background-base-default)",
+                                    border: `1px solid ${wasAdded ? "#73BE28" : "var(--dt-color-border-default)"}`,
+                                    color: wasAdded ? "#73BE28" : "var(--dt-color-text-secondary)",
+                                    borderRadius: 4,
+                                    padding: "2px 8px",
+                                    fontSize: 11,
+                                    cursor: "pointer",
+                                    transition: "all 200ms",
+                                  }}
+                                >
+                                  {wasAdded ? "✓ Added" : "+ Add"}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               );
             })()}
+          </div>
+        )}
+
+        {/* AI Recommendations panel */}
+        {(recommendations.length > 0 || recommendError || recommendLoading) && (
+          <div style={{
+            marginTop: 8,
+            borderTop: "1px solid var(--dt-color-border-default)",
+            paddingTop: 12,
+          }}>
+            <Flex gap={8} alignItems="center" style={{ marginBottom: 8 }}>
+              <span style={{ color: "#9C67D7", fontSize: 12, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase" }}>
+                AI Recommendations
+              </span>
+              {recommendations.length > 0 && (
+                <button
+                  onClick={() => {
+                    const toAdd = skillsTable.filter((s) => recommendations.some((r) => r.skillId === s.id));
+                    for (const skill of toAdd) addSkillToSection(skill);
+                    setRecommendations([]);
+                  }}
+                  style={{
+                    background: "#9C67D722",
+                    border: "1px solid #9C67D7",
+                    color: "#9C67D7",
+                    borderRadius: 4,
+                    padding: "2px 10px",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Add All
+                </button>
+              )}
+              <button
+                onClick={() => { setRecommendations([]); setRecommendError(null); }}
+                style={{ background: "none", border: "none", color: "var(--dt-color-text-secondary)", cursor: "pointer", fontSize: 12, marginLeft: "auto" }}
+              >
+                ✕ Dismiss
+              </button>
+            </Flex>
+            {recommendLoading && <ProgressBar aria-label="Getting recommendations…" />}
+            {recommendError && (
+              <Text style={{ fontSize: 12, color: "#FF8080" }}>{recommendError}</Text>
+            )}
+            {recommendations.map((rec, i) => {
+              const skill = skillsTable.find((s) => s.id === rec.skillId);
+              return (
+                <div key={rec.skillId} style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: 10,
+                  padding: "8px 0",
+                  borderBottom: i < recommendations.length - 1 ? "1px solid var(--dt-color-border-default)" : undefined,
+                }}>
+                  <span style={{
+                    background: "#9C67D7",
+                    color: "#fff",
+                    borderRadius: 3,
+                    padding: "1px 6px",
+                    fontSize: 10,
+                    fontWeight: 700,
+                    minWidth: 20,
+                    textAlign: "center",
+                    flexShrink: 0,
+                    marginTop: 2,
+                  }}>
+                    {i + 1}
+                  </span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <Link to={`/skills/${rec.skillId}`} style={{ color: "#1496FF", textDecoration: "none", fontWeight: 600, fontSize: 12 }}>
+                      {rec.skillName}
+                    </Link>
+                    <div style={{ color: "var(--dt-color-text-secondary)", fontSize: 11, marginTop: 2 }}>
+                      {rec.reason}
+                    </div>
+                  </div>
+                  {skill && (
+                    <button
+                      onClick={() => {
+                        addSkillToSection(skill);
+                        setRecommendations((prev) => prev.filter((r) => r.skillId !== rec.skillId));
+                      }}
+                      style={{
+                        background: "#1496FF22",
+                        border: "1px solid #1496FF",
+                        color: "#1496FF",
+                        borderRadius: 4,
+                        padding: "2px 8px",
+                        fontSize: 11,
+                        cursor: "pointer",
+                        flexShrink: 0,
+                      }}
+                    >
+                      + Add
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
 

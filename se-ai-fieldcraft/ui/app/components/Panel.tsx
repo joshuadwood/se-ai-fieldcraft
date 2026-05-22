@@ -50,7 +50,7 @@ export const Panel: React.FC<PanelProps> = ({
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <span
                 style={{
-                  color: "#1496FF",
+                  color: "var(--dt-color-text-primary)",
                   fontSize: 13,
                   fontWeight: 500,
                   letterSpacing: 1,

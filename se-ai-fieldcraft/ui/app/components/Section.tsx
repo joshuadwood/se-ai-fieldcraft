@@ -18,7 +18,7 @@ export const Section: React.FC<SectionProps> = ({ title, right }) => (
   >
     <span
       style={{
-        color: "#9C67D7",
+        color: "#7B4BB8",
         fontSize: 11,
         fontWeight: 500,
         letterSpacing: 2,

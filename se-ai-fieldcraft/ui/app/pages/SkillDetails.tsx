@@ -4,11 +4,13 @@ import { Button } from "@dynatrace/strato-components/buttons";
 import { Flex } from "@dynatrace/strato-components/layouts";
 import { Heading, Text } from "@dynatrace/strato-components/typography";
 import { Markdown, ProgressBar } from "@dynatrace/strato-components/content";
-import { getSkill, listSkills, loadAnthropicKey, loadSettings, patchSkill, type Skill } from "../../lib/storage";
+import { getSkill, listSkills, loadAnthropicKey, loadDownloadEvents, loadSettings, patchSkill, type DownloadEvent, type Skill } from "../../lib/storage";
+import { downloadSkillZip } from "../../lib/skillDownload";
 import { computeTokenWeight, scanToolTargets } from "../../lib/skillParser";
 import { DEFAULT_ANTHROPIC_MODEL, enrichContextTriggers, enrichDependsOn } from "../../lib/anthropicEnrich";
 import { Section } from "../components/Section";
 import { Panel, Badge } from "../components/Panel";
+import { VersionHistoryModal } from "../components/VersionHistoryModal";
 
 const CHIP_BASE: React.CSSProperties = {
   display: "inline-block",
@@ -49,6 +51,8 @@ export const SkillDetailsPage = () => {
   const [enriching, setEnriching] = useState(false);
   const [enrichError, setEnrichError] = useState<string | null>(null);
   const [hasApiKey, setHasApiKey] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [downloadEvents, setDownloadEvents] = useState<DownloadEvent[]>([]);
 
   useEffect(() => {
     if (!id) return;
@@ -62,6 +66,9 @@ export const SkillDetailsPage = () => {
       .finally(() => setLoading(false));
 
     loadAnthropicKey().then((k) => setHasApiKey(!!k)).catch(() => {});
+    loadDownloadEvents()
+      .then((all) => setDownloadEvents(all.filter((e) => e.skillId === id)))
+      .catch(() => {});
   }, [id]);
 
   const handleReenrich = async () => {
@@ -84,15 +91,14 @@ export const SkillDetailsPage = () => {
       // Also recompute parse-time fields from content
       const tokenWeight = computeTokenWeight(skill.content);
       const toolTargets = scanToolTargets(skill.content);
-      const updated: Skill = {
+      const patched = await patchSkill({
         ...skill,
         token_weight: tokenWeight,
         tool_targets: toolTargets,
         context_triggers: triggers,
         depends_on: deps,
-      };
-      await patchSkill(updated);
-      setSkill(updated);
+      });
+      setSkill(patched);
     } catch (e) {
       setEnrichError(String(e));
     } finally {
@@ -119,9 +125,17 @@ export const SkillDetailsPage = () => {
         <Button variant="default" onClick={() => navigate("/skills")}>
           ← Back to catalog
         </Button>
-        <Heading level={2} style={{ margin: 0, color: "#1496FF" }}>
+        <Heading level={2} style={{ margin: 0, color: "#1496FF", flex: 1 }}>
           {skill?.name ?? "Skill"}
         </Heading>
+        {skill && (
+          <Button variant="default" onClick={() => {
+            downloadSkillZip(skill);
+            setDownloadEvents((prev) => [...prev, { skillId: skill.id, timestamp: new Date().toISOString() }]);
+          }}>
+            ↓ Download ZIP
+          </Button>
+        )}
       </Flex>
 
       {loading && <ProgressBar aria-label="Loading skill…" />}
@@ -143,6 +157,13 @@ export const SkillDetailsPage = () => {
                 <Badge label={displaySkill.source} />
                 {displaySkill.category && <Badge label={displaySkill.category} />}
                 {displaySkill.model && <Badge label={displaySkill.model} />}
+                <span
+                  onClick={() => setShowHistory(true)}
+                  title="View version history"
+                  style={{ cursor: "pointer" }}
+                >
+                  <Badge label={`v${displaySkill.version ?? "1.0"}`} color="#9C67D7" />
+                </span>
               </>
             }
           >
@@ -168,15 +189,19 @@ export const SkillDetailsPage = () => {
             accentColor="#9C67D7"
             right={
               <Flex gap={8} alignItems="center">
-                {!hasEnrichmentData && (
+                {!hasApiKey ? (
+                  <Text color="secondary" style={{ fontSize: 11 }}>
+                    No API key —{" "}
+                    <Link to="/settings" style={{ color: "#1496FF" }}>configure in Settings</Link>
+                  </Text>
+                ) : !hasEnrichmentData ? (
                   <Text color="secondary" style={{ fontSize: 11 }}>
                     AI fields not computed yet
                   </Text>
-                )}
+                ) : null}
                 <Button
                   variant={hasEnrichmentData ? "default" : "accent"}
                   disabled={enriching || !hasApiKey}
-                  title={!hasApiKey ? "Configure Anthropic API key in Settings first" : "Re-run AI enrichment for this skill"}
                   onClick={handleReenrich}
                 >
                   {enriching ? "Enriching…" : hasEnrichmentData ? "Re-enrich" : "Enrich now"}
@@ -232,7 +257,91 @@ export const SkillDetailsPage = () => {
                 </Text>
               )}
             </FieldRow>
+
+            <FieldRow label="downloads">
+              <Flex alignItems="center" gap={12}>
+                <Text style={{ fontSize: 13, fontFamily: "monospace" }}>
+                  {downloadEvents.length} total
+                </Text>
+                {downloadEvents.length > 0 && (() => {
+                  const DAYS = 30, now = Date.now();
+                  const buckets = Array<number>(DAYS).fill(0);
+                  for (const e of downloadEvents) {
+                    const di = DAYS - 1 - Math.floor((now - new Date(e.timestamp).getTime()) / 86400000);
+                    if (di >= 0 && di < DAYS) buckets[di]++;
+                  }
+                  const max = Math.max(...buckets, 1);
+                  const W = 160, H = 24;
+                  const pts = buckets.map((v, i) =>
+                    `${((i / (DAYS - 1)) * W).toFixed(1)},${(H - (v / max) * (H - 2)).toFixed(1)}`
+                  ).join(" ");
+                  return (
+                    <svg width={W} height={H}>
+                      <polygon points={`0,${H} ${pts} ${W},${H}`} fill="#1496FF22" />
+                      <polyline points={pts} fill="none" stroke="#1496FF" strokeWidth={1.5} strokeLinejoin="round" />
+                    </svg>
+                  );
+                })()}
+              </Flex>
+            </FieldRow>
           </Panel>
+
+          {(displaySkill.references?.length ?? 0) > 0 && (
+            <>
+              <Section title="References" />
+              <Panel accentColor="#BEDF2A">
+                <Text color="secondary" style={{ fontSize: 12 }}>
+                  {displaySkill.references!.length} file{displaySkill.references!.length !== 1 ? "s" : ""} from the <code>references/</code> directory
+                </Text>
+                <Flex flexDirection="column" gap={8}>
+                  {displaySkill.references!.map((ref, i) => (
+                    <details
+                      key={i}
+                      style={{
+                        border: "1px solid var(--dt-color-border-default)",
+                        borderRadius: 4,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <summary
+                        style={{
+                          cursor: "pointer",
+                          padding: "8px 12px",
+                          background: "var(--dt-color-background-container-default)",
+                          fontSize: 12,
+                          fontWeight: 600,
+                          color: "#BEDF2A",
+                          letterSpacing: 0.5,
+                          userSelect: "none",
+                          listStyle: "none",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                        }}
+                      >
+                        <span style={{ fontSize: 10, opacity: 0.7 }}>▶</span>
+                        {ref.filename}
+                        <span style={{ fontWeight: 400, color: "var(--dt-color-text-secondary)", marginLeft: "auto", fontSize: 11 }}>
+                          {ref.content.length} bytes
+                        </span>
+                      </summary>
+                      <div
+                        style={{
+                          background: "var(--dt-color-background-base-default)",
+                          borderTop: "1px solid var(--dt-color-border-default)",
+                          padding: 16,
+                          maxHeight: 480,
+                          overflow: "auto",
+                        }}
+                      >
+                        <Markdown>{ref.content}</Markdown>
+                      </div>
+                    </details>
+                  ))}
+                </Flex>
+              </Panel>
+            </>
+          )}
 
           <Section title="Skill Content" />
           <Panel accentColor="#73BE28">
@@ -250,6 +359,9 @@ export const SkillDetailsPage = () => {
             </div>
           </Panel>
         </>
+      )}
+      {showHistory && skill && (
+        <VersionHistoryModal skill={skill} onClose={() => setShowHistory(false)} />
       )}
     </Flex>
   );

@@ -15,7 +15,7 @@ export const PageTitle: React.FC<PageTitleProps> = ({ title }) => (
   >
     <span
       style={{
-        color: "#FF9F40",
+        color: "var(--dt-color-text-primary)",
         fontSize: 20,
         fontWeight: 700,
         letterSpacing: 2,

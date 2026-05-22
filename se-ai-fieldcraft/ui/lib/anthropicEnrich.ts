@@ -1,3 +1,5 @@
+import { functions } from "@dynatrace-sdk/app-utils";
+
 export interface EnrichConfig {
   apiKey: string;
   model: string;
@@ -11,44 +13,25 @@ export const ANTHROPIC_MODELS = [
 
 export const DEFAULT_ANTHROPIC_MODEL = ANTHROPIC_MODELS[0].id;
 
-const ANTHROPIC_API = "https://api.anthropic.com/v1/messages";
-
-async function callClaude(prompt: string, config: EnrichConfig): Promise<string> {
-  const resp = await fetch(ANTHROPIC_API, {
-    method: "POST",
-    headers: {
-      "x-api-key": config.apiKey,
-      "anthropic-version": "2023-06-01",
-      // Required for direct browser API calls
-      "anthropic-dangerous-direct-browser-access": "true",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      model: config.model,
-      max_tokens: 512,
-      messages: [{ role: "user", content: prompt }],
-    }),
-  });
-  if (!resp.ok) {
-    const err = await resp.text();
-    throw new Error(`Anthropic API error ${resp.status}: ${err.slice(0, 200)}`);
-  }
-  const data = (await resp.json()) as {
-    content: Array<{ type: string; text: string }>;
-  };
-  return data.content.find((c) => c.type === "text")?.text ?? "";
-}
-
-function parseJsonArray(text: string): string[] {
-  const match = text.match(/\[[\s\S]*?\]/);
-  if (!match) return [];
+async function callEnrichFunction(
+  type: "context_triggers" | "depends_on",
+  content: string,
+  existingNames: string[],
+  config: EnrichConfig
+): Promise<string[]> {
   try {
-    return (JSON.parse(match[0]) as unknown[])
-      .filter((v) => typeof v === "string")
-      .map((v) => String(v).trim())
-      .filter(Boolean);
-  } catch {
-    return [];
+    const response = await functions.call("enrich-skill", {
+      data: { type, content, existingNames, apiKey: config.apiKey, model: config.model },
+    });
+    return response.json() as Promise<string[]>;
+  } catch (err: unknown) {
+    // functions.call throws { message, cause: Response } on non-OK responses
+    const cause = (err as { cause?: Response }).cause;
+    if (cause instanceof Response) {
+      const body = await cause.text().catch(() => "(no body)");
+      throw new Error(`Function failed (${cause.status}): ${body.slice(0, 400)}`);
+    }
+    throw err;
   }
 }
 
@@ -56,11 +39,7 @@ export async function enrichContextTriggers(
   content: string,
   config: EnrichConfig
 ): Promise<string[]> {
-  const text = await callClaude(
-    `Analyze this skill file and return exactly 3-5 short trigger phrases (each under 10 words) describing when a user would invoke this skill. Return ONLY a valid JSON array of strings, nothing else.\n\n${content.slice(0, 4000)}`,
-    config
-  );
-  return parseJsonArray(text).slice(0, 5);
+  return callEnrichFunction("context_triggers", content, [], config);
 }
 
 export async function enrichDependsOn(
@@ -69,12 +48,31 @@ export async function enrichDependsOn(
   config: EnrichConfig
 ): Promise<string[]> {
   if (existingSkillNames.length === 0) return [];
-  const nameList = existingSkillNames.slice(0, 60).join(", ");
-  const text = await callClaude(
-    `Analyze this skill and identify which of the following existing skills it depends on or works best with. Return ONLY a valid JSON array of skill names chosen from the provided list, nothing else. Return [] if none apply.\n\nExisting skills: ${nameList}\n\nSkill:\n${content.slice(0, 3000)}`,
-    config
-  );
-  const result = parseJsonArray(text);
-  const nameSet = new Set(existingSkillNames);
-  return result.filter((n) => nameSet.has(n));
+  return callEnrichFunction("depends_on", content, existingSkillNames, config);
+}
+
+export interface SkillRecommendation {
+  skillId: string;
+  skillName: string;
+  reason: string;
+}
+
+export async function recommendSkills(
+  tasksContent: string,
+  skills: Array<{ id: string; name: string; context_triggers: string[] }>,
+  config: EnrichConfig
+): Promise<SkillRecommendation[]> {
+  try {
+    const response = await functions.call("recommend-skills", {
+      data: { tasksContent, skills, apiKey: config.apiKey, model: config.model },
+    });
+    return response.json() as Promise<SkillRecommendation[]>;
+  } catch (err: unknown) {
+    const cause = (err as { cause?: Response }).cause;
+    if (cause instanceof Response) {
+      const body = await cause.text().catch(() => "(no body)");
+      throw new Error(`Function failed (${cause.status}): ${body.slice(0, 400)}`);
+    }
+    throw err;
+  }
 }

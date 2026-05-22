@@ -1,5 +1,23 @@
 import { documentsClient } from "@dynatrace-sdk/client-document";
 
+export interface SkillReference {
+  filename: string;  // e.g. "guide.md"
+  path: string;      // relative path within references/ dir
+  content: string;
+}
+
+export interface SkillVersionSnapshot {
+  version: string;
+  versionedAt: string;
+  source: string;
+  category?: string;
+  token_weight?: number;
+  tool_targets?: string[];
+  context_triggers?: string[];
+  depends_on?: string[];
+  referenceFilenames?: string[];
+}
+
 export interface Skill {
   id: string;
   name: string;
@@ -13,12 +31,21 @@ export interface Skill {
   bodyLineCount: number;
   content: string;
   uploadedAt: string;
+  // Versioning: same-day modification → minor bump; different day → major bump
+  version?: string;    // e.g. "1.0", "1.1", "2.0"
+  versionedAt?: string; // ISO timestamp of when this version was set
   // Computed at parse time (no API)
   token_weight?: number;
   tool_targets?: string[];
   // Anthropic-enriched at ingest time (one-time API call)
   context_triggers?: string[];
   depends_on?: string[];
+  // Files from the skill's references/ subdirectory
+  references?: SkillReference[];
+  versionHistory?: SkillVersionSnapshot[];
+  // User-set flags
+  pinned?: boolean;
+  platform?: string;
 }
 
 export interface Section {
@@ -38,10 +65,12 @@ export interface AppSettings {
   defaultSource: string;
   sources: string[];
   customCategories?: string[];
+  customPlatforms?: string[];
   sourcePaths?: Record<string, string>;
   sectionTemplates?: Record<string, string>;
   apiToken?: string;
   anthropicModel?: string;
+  autoRecommend?: boolean;
 }
 
 export const PROTECTED_SOURCES = ["Claude Code", "Claude Chat", "Claude Cowork"] as const;
@@ -68,12 +97,16 @@ export function normalizeSettings(settings: Partial<AppSettings> | null | undefi
   const customCategories = Array.isArray(settings.customCategories)
     ? settings.customCategories.filter((c) => typeof c === "string" && c.trim())
     : [];
+  const customPlatforms = Array.isArray(settings.customPlatforms)
+    ? settings.customPlatforms.filter((c) => typeof c === "string" && c.trim())
+    : [];
   return {
     defaultSource: typeof settings.defaultSource === "string" && sources.includes(settings.defaultSource)
       ? settings.defaultSource
       : sources[0],
     sources,
     customCategories,
+    customPlatforms,
     sourcePaths: typeof settings.sourcePaths === "object" && settings.sourcePaths !== null
       ? settings.sourcePaths as Record<string, string>
       : {},
@@ -82,6 +115,7 @@ export function normalizeSettings(settings: Partial<AppSettings> | null | undefi
       : {},
     apiToken: typeof settings.apiToken === "string" ? settings.apiToken : undefined,
     anthropicModel: typeof settings.anthropicModel === "string" ? settings.anthropicModel : undefined,
+    autoRecommend: typeof settings.autoRecommend === "boolean" ? settings.autoRecommend : false,
   };
 }
 
@@ -132,6 +166,40 @@ async function writeBlob<T>(name: string, data: T): Promise<void> {
       body: { name, type: DOC_TYPE_BLOB, content: blob },
     });
   }
+}
+
+// ── Versioning ────────────────────────────────────────────────────────────────
+function bumpVersion(
+  currentVersion: string | undefined,
+  versionedAt: string | undefined,
+  fallbackDate: string
+): { version: string; versionedAt: string } {
+  const now = new Date().toISOString();
+  if (!currentVersion) {
+    // First time a version is assigned — start at 1.0 anchored to original date
+    return { version: "1.0", versionedAt: fallbackDate };
+  }
+  const today = new Date().toDateString();
+  const lastDate = new Date(versionedAt ?? fallbackDate).toDateString();
+  const [maj, min] = currentVersion.split(".").map((n) => parseInt(n, 10) || 0);
+  if (today === lastDate) {
+    return { version: `${maj}.${min + 1}`, versionedAt: now };
+  }
+  return { version: `${maj + 1}.0`, versionedAt: now };
+}
+
+function makeSnapshot(skill: Skill): SkillVersionSnapshot {
+  return {
+    version: skill.version ?? "1.0",
+    versionedAt: skill.versionedAt ?? skill.uploadedAt,
+    source: skill.source,
+    category: skill.category,
+    token_weight: skill.token_weight,
+    tool_targets: skill.tool_targets ?? [],
+    context_triggers: skill.context_triggers ?? [],
+    depends_on: skill.depends_on ?? [],
+    referenceFilenames: (skill.references ?? []).map((r) => r.filename),
+  };
 }
 
 // ── Skills: one document per skill ────────────────────────────────────────────
@@ -252,10 +320,9 @@ export async function debugListAllDocuments(): Promise<
 }
 
 export async function saveSkill(skill: Skill): Promise<Skill> {
-  const json = JSON.stringify(skill);
-  const blob = new Blob([json], { type: "application/json" });
   const safeName = skill.name.slice(0, 128);
   const safeDescription = (skill.description ?? "").slice(0, 256);
+  const now = new Date().toISOString();
 
   console.info(`[storage] saveSkill("${safeName}") → checking for existing doc…`);
   const allDocs = await listAllAccessibleDocuments();
@@ -264,16 +331,38 @@ export async function saveSkill(skill: Skill): Promise<Skill> {
   );
 
   if (existing) {
-    console.info(`[storage] saveSkill: updating existing doc ${existing.id}`);
+    // Re-upload: read current version and bump it
+    let currentVersion: string | undefined;
+    let currentVersionedAt: string | undefined;
+    let existingSkill: Skill | undefined;
+    try {
+      const existingText = await readDocumentText(existing.id);
+      existingSkill = JSON.parse(existingText) as Skill;
+      currentVersion = existingSkill.version;
+      currentVersionedAt = existingSkill.versionedAt;
+    } catch {
+      // If we can't read the existing skill, start fresh
+    }
+    const snapshot = existingSkill ? makeSnapshot(existingSkill) : undefined;
+    const history = snapshot
+      ? [...(existingSkill!.versionHistory ?? []), snapshot]
+      : [];
+    const { version, versionedAt } = bumpVersion(currentVersion ?? "1.0", currentVersionedAt, skill.uploadedAt);
+    const updated = { ...skill, id: existing.id, version, versionedAt, versionHistory: history };
+    const blob = new Blob([JSON.stringify(updated)], { type: "application/json" });
+    console.info(`[storage] saveSkill: updating existing doc ${existing.id} → v${version}`);
     await documentsClient.updateDocumentContent({
       id: existing.id,
       optimisticLockingVersion: existing.version,
       body: { content: blob },
     });
-    return { ...skill, id: existing.id };
+    return updated;
   }
 
-  console.info(`[storage] saveSkill: creating new doc for "${safeName}"`);
+  // New skill: start at v1.0
+  const versioned = { ...skill, version: "1.0", versionedAt: now };
+  const blob = new Blob([JSON.stringify(versioned)], { type: "application/json" });
+  console.info(`[storage] saveSkill: creating new doc for "${safeName}" v1.0`);
   const created = await documentsClient.createDocument({
     body: {
       name: safeName,
@@ -283,7 +372,7 @@ export async function saveSkill(skill: Skill): Promise<Skill> {
     },
   });
   console.info(`[storage] saveSkill: created doc id=${created.id}`);
-  return { ...skill, id: created.id ?? skill.id };
+  return { ...versioned, id: created.id ?? skill.id };
 }
 
 export async function getSkill(id: string): Promise<Skill | null> {
@@ -297,15 +386,21 @@ export async function getSkill(id: string): Promise<Skill | null> {
   }
 }
 
-export async function patchSkill(skill: Skill): Promise<void> {
-  const json = JSON.stringify(skill);
-  const blob = new Blob([json], { type: "application/json" });
+export async function patchSkill(skill: Skill): Promise<Skill> {
+  const existingText = await readDocumentText(skill.id);
+  const existing = JSON.parse(existingText) as Skill;
+  const snapshot = makeSnapshot(existing);
+  const history = [...(existing.versionHistory ?? []), snapshot];
+  const { version, versionedAt } = bumpVersion(existing.version, existing.versionedAt, existing.uploadedAt);
+  const updated = { ...skill, version, versionedAt, versionHistory: history };
+  const blob = new Blob([JSON.stringify(updated)], { type: "application/json" });
   const meta = await documentsClient.getDocumentMetadata({ id: skill.id });
   await documentsClient.updateDocumentContent({
     id: skill.id,
     optimisticLockingVersion: meta.version,
     body: { content: blob },
   });
+  return updated;
 }
 
 export async function deleteSkill(id: string): Promise<void> {
@@ -396,4 +491,34 @@ export async function loadAnthropicKey(): Promise<string | null> {
 
 export async function saveAnthropicKey(apiKey: string): Promise<void> {
   return writeBlob(DOC_NAME_ANTHROPIC, { apiKey });
+}
+
+// ── Download events (singleton blob) ─────────────────────────────────────────
+export interface DownloadEvent {
+  skillId: string;
+  timestamp: string;
+}
+
+const DOC_NAME_DOWNLOADS = "skill-downloads";
+
+export async function loadDownloadEvents(): Promise<DownloadEvent[]> {
+  try {
+    return await readBlob<DownloadEvent[]>(DOC_NAME_DOWNLOADS, []);
+  } catch {
+    return [];
+  }
+}
+
+export async function recordDownload(skillId: string): Promise<void> {
+  const events = await loadDownloadEvents();
+  events.push({ skillId, timestamp: new Date().toISOString() });
+  await writeBlob(DOC_NAME_DOWNLOADS, events);
+}
+
+export async function recordDownloads(skillIds: string[]): Promise<void> {
+  if (skillIds.length === 0) return;
+  const events = await loadDownloadEvents();
+  const ts = new Date().toISOString();
+  for (const skillId of skillIds) events.push({ skillId, timestamp: ts });
+  await writeBlob(DOC_NAME_DOWNLOADS, events);
 }

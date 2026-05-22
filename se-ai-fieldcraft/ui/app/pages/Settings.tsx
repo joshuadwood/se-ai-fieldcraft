@@ -208,6 +208,7 @@ export const SettingsPage = () => {
   const [categories, setCategories] = useState<CategoryEntry[]>([]);
   const [categoriesLoading, setCategoriesLoading] = useState(true);
   const [newCategory, setNewCategory] = useState("");
+  const [newPlatform, setNewPlatform] = useState("");
 
   useEffect(() => {
     loadSettings()
@@ -286,11 +287,26 @@ export const SettingsPage = () => {
     if (!trimmed) return;
     if (categories.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())) return;
     setCategories((prev) => [...prev, { name: trimmed, count: 0, editing: false, editValue: trimmed, saving: false }]);
-    // Persist to settings
     const updated = normalizeSettings({ ...settings, customCategories: [...(settings.customCategories ?? []), trimmed] });
     setSettings(updated);
     saveSettings(updated).catch((e) => console.error("[Settings] save customCategories:", e));
     setNewCategory("");
+  };
+
+  const addPlatform = () => {
+    const trimmed = newPlatform.trim();
+    if (!trimmed) return;
+    if ((settings.customPlatforms ?? []).some((p) => p.toLowerCase() === trimmed.toLowerCase())) return;
+    const updated = normalizeSettings({ ...settings, customPlatforms: [...(settings.customPlatforms ?? []), trimmed] });
+    setSettings(updated);
+    saveSettings(updated).catch((e) => console.error("[Settings] save customPlatforms:", e));
+    setNewPlatform("");
+  };
+
+  const removePlatform = (name: string) => {
+    const updated = normalizeSettings({ ...settings, customPlatforms: (settings.customPlatforms ?? []).filter((p) => p !== name) });
+    setSettings(updated);
+    saveSettings(updated).catch((e) => console.error("[Settings] save customPlatforms:", e));
   };
 
   const startEdit = (name: string) =>
@@ -343,7 +359,7 @@ export const SettingsPage = () => {
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>Version</Text>
-                <Text color="secondary">0.15.0</Text>
+                <Text color="secondary">0.18.0</Text>
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>DT Environment</Text>
@@ -432,6 +448,21 @@ export const SettingsPage = () => {
                 At ingest time: one API call for context triggers, one for dependency analysis.
                 The key is stored in a dedicated DT Document separate from other settings.
               </Text>
+              <Flex alignItems="center" gap={8}>
+                <input
+                  type="checkbox"
+                  id="autoRecommend"
+                  checked={settings.autoRecommend ?? false}
+                  onChange={(e) => setSettings({ ...settings, autoRecommend: e.target.checked })}
+                  style={{ cursor: "pointer" }}
+                />
+                <label htmlFor="autoRecommend" style={{ fontSize: 13, cursor: "pointer", color: "var(--dt-color-text-primary)" }}>
+                  Auto-recommend skills in System Prompt
+                </label>
+                <Text color="secondary" style={{ fontSize: 11 }}>
+                  (debounces Tasks section changes — 2s delay)
+                </Text>
+              </Flex>
             </Flex>
           </Panel>
 
@@ -594,6 +625,51 @@ export const SettingsPage = () => {
                 />
               </Flex>
               <Button variant="accent" onClick={addCategory}>Add</Button>
+            </Flex>
+          </Panel>
+
+          <Section title="Skill Platforms" />
+          <Panel
+            title="Manage platforms"
+            subtitle="Platforms are the second taxonomy dimension (e.g. AWS, Kubernetes, Java). Applied per skill alongside Domain."
+            accentColor="#4ECDC4"
+          >
+            <Flex flexDirection="column" gap={8}>
+              {(settings.customPlatforms ?? []).length === 0 ? (
+                <Text color="secondary" style={{ fontSize: 13 }}>No platforms defined yet.</Text>
+              ) : (
+                (settings.customPlatforms ?? []).map((p) => (
+                  <Flex
+                    key={p}
+                    alignItems="center"
+                    gap={12}
+                    style={{
+                      padding: "6px 12px",
+                      background: "var(--dt-color-background-base-default)",
+                      border: "1px solid var(--dt-color-border-default)",
+                      borderRadius: 4,
+                    }}
+                  >
+                    <Text style={{ flex: 1, fontSize: 13 }}>{p}</Text>
+                    <Button variant="emphasized" color="critical" onClick={() => removePlatform(p)}>
+                      Remove
+                    </Button>
+                  </Flex>
+                ))
+              )}
+            </Flex>
+            <Flex gap={8} alignItems="flex-end" style={{ marginTop: 8 }}>
+              <Flex flexDirection="column" gap={4} style={{ flex: 1 }}>
+                <Text style={{ fontSize: 12, fontWeight: 600 }}>Add a platform</Text>
+                <input
+                  value={newPlatform}
+                  onChange={(e) => setNewPlatform(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") addPlatform(); }}
+                  placeholder="e.g. AWS, Kubernetes, Java"
+                  style={inputStyle}
+                />
+              </Flex>
+              <Button variant="accent" onClick={addPlatform}>Add</Button>
             </Flex>
           </Panel>
 
