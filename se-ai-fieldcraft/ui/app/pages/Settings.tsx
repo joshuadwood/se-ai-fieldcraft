@@ -135,15 +135,17 @@ curl -X POST "https://${tenantHost}/platform/document/v1/documents" \\
                     }}>
                       {method}
                     </span>
-                    <span style={{ fontFamily: "monospace", fontSize: 12, color: "var(--dt-color-text-primary)", flex: 1 }}>
+                    <span style={{ fontFamily: "monospace", fontSize: 12, color: "#e0e8f0", flex: 1 }}>
                       {path}
                     </span>
-                    <span style={{ fontSize: 11, color: "var(--dt-color-text-secondary)" }}>{op.summary}</span>
-                    <span style={{ fontSize: 10, color: "var(--dt-color-text-secondary)" }}>{isOpen ? "▲" : "▼"}</span>
+                    <span style={{ fontSize: 11, color: "#8fa8c0" }}>{op.summary}</span>
+                    <span style={{ fontSize: 10, color: "#8fa8c0" }}>{isOpen ? "▲" : "▼"}</span>
                   </button>
-                  {isOpen && op.description && (
+                  {isOpen && (
                     <div style={{ padding: "8px 12px", borderTop: "1px solid var(--dt-color-border-default)", background: "var(--dt-color-background-container-default)" }}>
-                      <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>{op.description}</Text>
+                      <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>
+                        {op.description ?? op.summary}
+                      </Text>
                     </div>
                   )}
                 </div>
@@ -361,7 +363,7 @@ export const SettingsPage = () => {
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>Version</Text>
-                <Text color="secondary">0.20.2</Text>
+                <Text color="secondary">0.20.3</Text>
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>DT Environment</Text>

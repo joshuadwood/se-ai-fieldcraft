@@ -46,6 +46,8 @@ import {
 const POSITIONS_KEY = "fieldcraft:topology:positions:v1";
 const NODE_W = 200;
 const NODE_H = 72;
+const REF_W = 160;
+const REF_H = 52;
 
 // ── Color helpers (same as Skills page) ────────────────────────────────────────
 const KNOWN_SOURCE_COLORS: Record<string, string> = {
@@ -100,7 +102,7 @@ const SkillNode = memo(({ data }: NodeProps<SkillNodeData>) => {
   return (
     <div
       style={{
-        background: "var(--dt-color-background-base-raised)",
+        background: "#091525",
         borderTop: `3px solid ${catColor.replace("08", "cc")}`,
         border: `2px solid ${selected || focused ? "#fff" : borderColor}`,
         borderRadius: 8,
@@ -193,6 +195,45 @@ const SkillNode = memo(({ data }: NodeProps<SkillNodeData>) => {
   );
 });
 
+// ── Ref node (external document not in catalog) ────────────────────────────────
+interface RefNodeData {
+  refName: string;
+  sourceCount: number;
+  dimmed: boolean;
+}
+
+const RefNode = memo(({ data }: NodeProps<RefNodeData>) => {
+  const { refName, dimmed } = data;
+  return (
+    <div style={{ width: REF_W, height: REF_H, opacity: dimmed ? 0.08 : 0.8, transition: "opacity 120ms", cursor: "default" }}>
+      <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
+      <div
+        style={{
+          width: "100%",
+          height: "100%",
+          background: "rgba(156,103,215,0.22)",
+          clipPath: "polygon(18% 0%, 82% 0%, 100% 50%, 82% 100%, 18% 100%, 0% 50%)",
+          filter: "drop-shadow(0 0 4px rgba(156,103,215,0.4))",
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+          alignItems: "center",
+          boxSizing: "border-box",
+          padding: "4px 30px",
+          userSelect: "none",
+        }}
+      >
+        <div style={{ fontSize: 9, fontWeight: 700, color: "#b87fd4", textAlign: "center", wordBreak: "break-word", lineHeight: 1.3 }}>
+          {refName}
+        </div>
+        <div style={{ fontSize: 7, color: "rgba(156,103,215,0.55)", marginTop: 1, letterSpacing: 0.5, fontWeight: 600 }}>
+          REF
+        </div>
+      </div>
+    </div>
+  );
+});
+
 // ── Dagre layout ──────────────────────────────────────────────────────────────
 function applyDagreLayout(
   nodes: Node[],
@@ -203,7 +244,8 @@ function applyDagreLayout(
   g.setGraph({ rankdir: "LR", ranksep: 80, nodesep: 40 });
 
   for (const node of nodes) {
-    g.setNode(node.id, { width: NODE_W, height: NODE_H });
+    const isRef = node.type === "refNode";
+    g.setNode(node.id, { width: isRef ? REF_W : NODE_W, height: isRef ? REF_H : NODE_H });
   }
   for (const edge of edges) {
     g.setEdge(edge.source, edge.target);
@@ -212,7 +254,10 @@ function applyDagreLayout(
 
   return nodes.map((node) => {
     const pos = g.node(node.id);
-    return { ...node, position: { x: pos.x - NODE_W / 2, y: pos.y - NODE_H / 2 } };
+    const isRef = node.type === "refNode";
+    const w = isRef ? REF_W : NODE_W;
+    const h = isRef ? REF_H : NODE_H;
+    return { ...node, position: { x: pos.x - w / 2, y: pos.y - h / 2 } };
   });
 }
 
@@ -518,7 +563,7 @@ function ClusterDrawer({
 }
 
 // ── Main canvas (needs ReactFlowProvider) ─────────────────────────────────────
-const NODE_TYPES = { skillNode: SkillNode };
+const NODE_TYPES = { skillNode: SkillNode, refNode: RefNode };
 
 function TopologyCanvas({
   skills,
@@ -600,6 +645,28 @@ function TopologyCanvas({
 
   const skillIdSet = useMemo(() => new Set(filteredSkills.map((s) => s.id)), [filteredSkills]);
 
+  // Virtual ref nodes: external documents referenced by visible skills
+  const virtualRefLayout = useMemo<Node<RefNodeData>[]>(() => {
+    if (!edgeTypeFilter.includes("references")) return [];
+    const refCounts = new Map<string, number>();
+    for (const edge of graphEdges) {
+      if (!edge.target_id.startsWith("ref:")) continue;
+      if (!skillIdSet.has(edge.source_id)) continue;
+      refCounts.set(edge.target_id, (refCounts.get(edge.target_id) ?? 0) + 1);
+    }
+    return Array.from(refCounts.entries()).map(([id, sourceCount]) => ({
+      id,
+      type: "refNode" as const,
+      position: { x: 0, y: 0 },
+      data: { refName: id.replace(/^ref:/, ""), sourceCount, dimmed: false },
+    }));
+  }, [graphEdges, skillIdSet, edgeTypeFilter]);
+
+  const combinedIdSet = useMemo(
+    () => new Set([...skillIdSet, ...virtualRefLayout.map((n) => n.id)]),
+    [skillIdSet, virtualRefLayout]
+  );
+
   // Avg PMI per node
   const avgPmiById = useMemo(() => {
     const m: Record<string, number[]> = {};
@@ -651,8 +718,8 @@ function TopologyCanvas({
       .filter(
         (e) =>
           e.pmi_score >= pmiThreshold &&
-          skillIdSet.has(e.source_id) &&
-          skillIdSet.has(e.target_id) &&
+          combinedIdSet.has(e.source_id) &&
+          combinedIdSet.has(e.target_id) &&
           edgeTypeFilter.includes(e.relationship_type)
       )
       .map((e) => {
@@ -684,12 +751,13 @@ function TopologyCanvas({
   }, [graphEdges, pmiThreshold, skillIdSet, edgeTypeFilter, hoveredNodeId]);
 
   // Layout: restore from localStorage or compute via dagre
-  const [nodes, setNodes, onNodesChange] = useNodesState<SkillNodeData>([]);
+  const [nodes, setNodes, onNodesChange] = useNodesState<SkillNodeData | RefNodeData>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
   const layoutDone = useRef(false);
 
   useEffect(() => {
-    if (rawNodes.length === 0) return;
+    const allRawNodes = [...rawNodes, ...virtualRefLayout];
+    if (allRawNodes.length === 0) return;
 
     const saved = (() => {
       try {
@@ -697,7 +765,7 @@ function TopologyCanvas({
       } catch { return {}; }
     })();
 
-    const withPositions = rawNodes.map((n) => ({
+    const withPositions = allRawNodes.map((n) => ({
       ...n,
       position: saved[n.id] ?? { x: 0, y: 0 },
     }));
@@ -711,21 +779,27 @@ function TopologyCanvas({
       setNodes(withPositions);
     }
     setEdges(rawEdges);
-  }, [rawNodes.length, rawEdges.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rawNodes.length, rawEdges.length, virtualRefLayout.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Update node data (hover, selection, focus) without re-layout
   useEffect(() => {
     setNodes((prev) =>
-      prev.map((n) => ({
-        ...n,
-        data: {
-          ...n.data,
-          dimmed: hoveredNodeId !== null && hoveredNodeId !== n.id && !adjacentIds.has(n.id),
-          selected: selectedSkillId === n.id,
-          focused: focusedNodeId === n.id,
-          onFocusNode: handleFocusNode,
-        },
-      }))
+      prev.map((n) => {
+        const isDimmed = hoveredNodeId !== null && hoveredNodeId !== n.id && !adjacentIds.has(n.id);
+        if (n.type === "refNode") {
+          return { ...n, data: { ...n.data, dimmed: isDimmed } };
+        }
+        return {
+          ...n,
+          data: {
+            ...n.data,
+            dimmed: isDimmed,
+            selected: selectedSkillId === n.id,
+            focused: focusedNodeId === n.id,
+            onFocusNode: handleFocusNode,
+          },
+        };
+      })
     );
   }, [hoveredNodeId, selectedSkillId, adjacentIds, focusedNodeId, handleFocusNode]); // eslint-disable-line react-hooks/exhaustive-deps
 

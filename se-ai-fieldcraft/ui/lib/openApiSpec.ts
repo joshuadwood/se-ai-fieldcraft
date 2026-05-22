@@ -82,6 +82,9 @@ export const SKILL_API_SPEC = {
       },
       get: {
         summary: "List skills",
+        description:
+          "Returns paginated skill document metadata. Use filter=type == 'se-ai-fieldcraft-skill' to scope results. " +
+          "Documents are returned without content — call GET /{id}/content to retrieve the full Skill JSON.",
         parameters: [
           {
             name: "filter",
@@ -98,6 +101,9 @@ export const SKILL_API_SPEC = {
     "/platform/document/v1/documents/{id}/content": {
       get: {
         summary: "Fetch skill content",
+        description:
+          "Returns the full JSON-encoded Skill object for a document. Use the id from the List skills response. " +
+          "The response body is the raw Skill JSON matching the schema below.",
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
         ],
@@ -105,6 +111,9 @@ export const SKILL_API_SPEC = {
       },
       put: {
         summary: "Update a skill",
+        description:
+          "Replaces the content of an existing skill document. You must supply the current optimisticLockingVersion " +
+          "to prevent concurrent-write conflicts. Fetch the version from the List skills metadata response.",
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
           {
@@ -134,6 +143,9 @@ export const SKILL_API_SPEC = {
     "/platform/document/v1/documents/{id}": {
       delete: {
         summary: "Delete a skill",
+        description:
+          "Permanently deletes a skill document. Supply the optimisticLockingVersion to prevent accidental deletion " +
+          "of a document that was updated concurrently. This action is irreversible.",
         parameters: [
           { name: "id", in: "path", required: true, schema: { type: "string" } },
           {

@@ -121,19 +121,36 @@ export function buildEdgeTable(
     for (const ref of skill.references ?? []) {
       const refName = ref.filename.replace(/\.[^.]+$/, "").toLowerCase();
       const targetId = skillByName.get(refName);
-      if (!targetId || targetId === skill.id) continue;
-      const key = `ref:${skill.id}→${targetId}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      edges.push({
-        source_id: skill.id,
-        target_id: targetId,
-        relationship_type: "references",
-        pmi_score: 0.5,
-        co_occurrence_count: 0,
-        derived_by: "declared",
-        confidence: "medium",
-      });
+      if (targetId) {
+        if (targetId === skill.id) continue;
+        const key = `ref:${skill.id}→${targetId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        edges.push({
+          source_id: skill.id,
+          target_id: targetId,
+          relationship_type: "references",
+          pmi_score: 0.5,
+          co_occurrence_count: 0,
+          derived_by: "declared",
+          confidence: "medium",
+        });
+      } else {
+        // External document not in catalog — virtual ref node
+        const virtualId = `ref:${refName}`;
+        const key = `extref:${skill.id}→${virtualId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        edges.push({
+          source_id: skill.id,
+          target_id: virtualId,
+          relationship_type: "references",
+          pmi_score: 0.5,
+          co_occurrence_count: 0,
+          derived_by: "declared",
+          confidence: "medium",
+        });
+      }
     }
   }
 
