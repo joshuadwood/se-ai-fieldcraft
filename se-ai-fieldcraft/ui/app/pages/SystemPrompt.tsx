@@ -1,16 +1,15 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Button } from "@dynatrace/strato-components/buttons";
-import { Flex } from "@dynatrace/strato-components/layouts";
-import { Text } from "@dynatrace/strato-components/typography";
-import { PageTitle } from "../components/PageTitle";
 import { Markdown, ProgressBar } from "@dynatrace/strato-components/content";
 import {
+  clearPromptDraft,
   listSkills,
   loadAnthropicKey,
   loadPrompts,
+  loadPromptDraft,
   loadPromptsVisibility,
   loadSettings,
+  savePromptDraft,
   savePrompts,
   saveSettings,
   setPromptsVisibility,
@@ -27,126 +26,314 @@ import {
 } from "../../lib/anthropicEnrich";
 import { extractSkillIdsFromSections } from "../../lib/graphCompute";
 import { STARTER_SECTIONS } from "../../lib/starterPrompt";
-import { Section } from "../components/Section";
-import { Panel } from "../components/Panel";
 
+// ── Constants / helpers ───────────────────────────────────────────────────────
 const SS_KEY = "se-ai-fieldcraft:system-prompt";
+const AUTOSAVE_DEBOUNCE_MS = 1500;
 
-// Shared button border style for consistent visibility
-const BTN_BORDER = { border: "1px solid var(--dt-color-border-default)" } as React.CSSProperties;
-
-// Source color helpers (same as Skills page)
-const KNOWN_SOURCE_COLORS: Record<string, string> = {
-  "Claude Code": "#1496FF",
-  "Claude Chat": "#9C67D7",
-  "Claude Code (Personal)": "#73BE28",
-  "Claude Cowork": "#9C67D7",
-  "Github CoPilot": "#BEDF2A",
-  Other: "#BEDF2A",
-};
-const FALLBACK_COLORS = ["#1496FF", "#9C67D7", "#73BE28", "#BEDF2A"];
-function colorFor(source: string): string {
-  if (KNOWN_SOURCE_COLORS[source]) return KNOWN_SOURCE_COLORS[source];
-  let hash = 0;
-  for (let i = 0; i < source.length; i += 1) hash = (hash * 31 + source.charCodeAt(i)) >>> 0;
-  return FALLBACK_COLORS[hash % FALLBACK_COLORS.length];
+function uid(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function uid() {
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+function approximateTokens(text: string): number {
+  if (!text) return 0;
+  return Math.max(1, Math.round(text.length / 4));
 }
 
 function assembleMd(sections: PromptSection[]): string {
   return sections
-    .filter((s) => s.name.trim() || s.content.trim())
     .map((s) => {
-      const name = s.name.trim();
-      const content = s.content.trim();
-      return name ? `## ${name}\n\n${content}` : content;
+      const heading = s.name.trim() ? `# ${s.name}\n\n` : "";
+      return `${heading}${s.content.trim()}`;
     })
+    .filter(Boolean)
     .join("\n\n");
 }
 
-const HEADER_ORANGE = "rgba(255, 159, 64, 0.16)";
+function formatRelativeTime(iso: string | null): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  const now = Date.now();
+  const diffMs = now - d.getTime();
+  if (diffMs < 60_000) return "just now";
+  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)} min ago`;
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
 
-function MarkdownToolbar({
-  onInsert,
-}: {
-  onInsert: (before: string, after?: string) => void;
-}) {
-  const tools = [
-    { label: "B", title: "Bold", before: "**", after: "**" },
-    { label: "I", title: "Italic", before: "_", after: "_" },
-    { label: "`", title: "Inline code", before: "`", after: "`" },
-    { label: "```", title: "Code block", before: "```\n", after: "\n```" },
-    { label: "H1", title: "Heading 1", before: "# " },
-    { label: "H2", title: "Heading 2", before: "## " },
-    { label: "H3", title: "Heading 3", before: "### " },
-    { label: "•", title: "Bullet list", before: "- " },
+// ── Inline SVG icons ──────────────────────────────────────────────────────────
+type IcnProps = { children: React.ReactNode; w?: number; sw?: number };
+const Icn = ({ children, w = 14, sw = 2 }: IcnProps) => (
+  <svg width={w} height={w} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={sw} strokeLinecap="round" strokeLinejoin="round">
+    {children}
+  </svg>
+);
+const IcDown = <Icn><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="M7 10l5 5 5-5" /><path d="M12 15V3" /></Icn>;
+const IcUp = <Icn><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="M17 8l-5-5-5 5" /><path d="M12 3v12" /></Icn>;
+const IcSave = <Icn><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" /><path d="M17 21v-8H7v8" /><path d="M7 3v5h8" /></Icn>;
+const IcHistory = <Icn><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></Icn>;
+const IcSparkle = <Icn><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z" /></Icn>;
+const IcLink = <Icn><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1" /><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1" /></Icn>;
+const IcPlus = <Icn sw={2.5}><path d="M12 5v14" /><path d="M5 12h14" /></Icn>;
+const IcDots = <Icn><circle cx="5" cy="12" r="1.5" fill="currentColor" /><circle cx="12" cy="12" r="1.5" fill="currentColor" /><circle cx="19" cy="12" r="1.5" fill="currentColor" /></Icn>;
+const IcChevron = <Icn><path d="M6 9l6 6 6-6" /></Icn>;
+const IcDrag = <Icn><circle cx="9" cy="6" r="1" fill="currentColor" /><circle cx="9" cy="12" r="1" fill="currentColor" /><circle cx="9" cy="18" r="1" fill="currentColor" /><circle cx="15" cy="6" r="1" fill="currentColor" /><circle cx="15" cy="12" r="1" fill="currentColor" /><circle cx="15" cy="18" r="1" fill="currentColor" /></Icn>;
+const IcLock = <Icn><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></Icn>;
+const IcShare = <Icn><circle cx="6" cy="12" r="3" /><circle cx="18" cy="6" r="3" /><circle cx="18" cy="18" r="3" /><path d="M8.5 10.5l7-3M8.5 13.5l7 3" /></Icn>;
+const IcCheck = <Icn sw={2.5}><path d="M5 12l5 5L20 7" /></Icn>;
+const IcSearch = <Icn><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.3-4.3" /></Icn>;
+const IcX = <Icn sw={2.5}><path d="M18 6L6 18M6 6l12 12" /></Icn>;
+
+// ── Token-styled button defaults ──────────────────────────────────────────────
+const btnGhost: React.CSSProperties = {
+  padding: "9px 14px",
+  borderRadius: 8,
+  border: "1px solid var(--border)",
+  color: "var(--fg-2)",
+  background: "transparent",
+  fontSize: 12,
+  fontWeight: 500,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 7,
+  cursor: "pointer",
+};
+const btnPrimary: React.CSSProperties = {
+  padding: "9px 16px",
+  borderRadius: 8,
+  border: "none",
+  background: "var(--dt-purple)",
+  color: "#fff",
+  fontSize: 12,
+  fontWeight: 600,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 7,
+  cursor: "pointer",
+  boxShadow: "0 1px 0 rgba(255,255,255,0.08) inset",
+};
+const subLink: React.CSSProperties = {
+  padding: "6px 10px",
+  borderRadius: 6,
+  color: "var(--fg-2)",
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+  background: "transparent",
+  border: "none",
+  fontSize: 12,
+  fontWeight: 500,
+};
+const subLinkAccent: React.CSSProperties = {
+  ...subLink,
+  color: "var(--dt-blue-soft)",
+};
+
+// ── Segmented markdown toolbar ────────────────────────────────────────────────
+function SegmentedMdToolbar({ onInsert }: { onInsert: (before: string, after?: string) => void }) {
+  const mdBtn: React.CSSProperties = {
+    width: 30,
+    height: 28,
+    borderRadius: 5,
+    color: "var(--fg-2)",
+    display: "grid",
+    placeItems: "center",
+    cursor: "pointer",
+    background: "transparent",
+    border: "none",
+    fontSize: 13,
+  };
+  const divider: React.CSSProperties = { width: 1, height: 16, background: "var(--border)", alignSelf: "center", margin: "0 2px" };
+  const groups: Array<Array<{ label: React.ReactNode; before: string; after?: string; mono?: boolean; small?: boolean; title: string }>> = [
+    [
+      { label: <b>B</b>, before: "**", after: "**", title: "Bold (⌘+B)" },
+      { label: <i>I</i>, before: "_", after: "_", title: "Italic (⌘+I)" },
+    ],
+    [
+      { label: "`", before: "`", after: "`", mono: true, title: "Inline code" },
+      { label: "```", before: "```\n", after: "\n```", mono: true, small: true, title: "Code block" },
+    ],
+    [
+      { label: "H1", before: "# ", title: "Heading 1" },
+      { label: "H2", before: "## ", title: "Heading 2" },
+      { label: "H3", before: "### ", title: "Heading 3" },
+    ],
+    [{ label: "•", before: "- ", title: "Bullet list" }],
   ];
-
   return (
-    <Flex gap={4} flexWrap="wrap" style={{ marginBottom: 4 }}>
-      {tools.map((t) => (
-        <button
-          key={t.label}
-          title={t.title}
-          onClick={() => onInsert(t.before, t.after)}
-          style={{
-            background: "var(--dt-color-background-base-default)",
-            border: "1px solid var(--dt-color-border-default)",
-            color: "var(--dt-color-text-primary)",
-            borderRadius: 4,
-            padding: "2px 10px",
-            fontSize: 12,
-            fontFamily: "monospace",
-            cursor: "pointer",
-            fontWeight: t.label === "B" ? 700 : 400,
-            fontStyle: t.label === "I" ? "italic" : undefined,
-          }}
-        >
-          {t.label}
-        </button>
+    <div
+      style={{
+        display: "inline-flex",
+        gap: 2,
+        padding: 3,
+        background: "var(--bg-2)",
+        border: "1px solid var(--border-soft)",
+        borderRadius: 8,
+        alignSelf: "flex-start",
+      }}
+      onMouseDown={(e) => e.preventDefault()}
+    >
+      {groups.map((group, gi) => (
+        <React.Fragment key={gi}>
+          {group.map((tool, ti) => (
+            <button
+              key={`${gi}-${ti}`}
+              type="button"
+              title={tool.title}
+              onClick={() => onInsert(tool.before, tool.after)}
+              style={{
+                ...mdBtn,
+                fontFamily: tool.mono ? "IBM Plex Mono, ui-monospace, monospace" : undefined,
+                fontSize: tool.small ? 11 : 13,
+              }}
+              onMouseEnter={(e) => (e.currentTarget.style.background = "var(--hover)")}
+              onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+            >
+              {tool.label}
+            </button>
+          ))}
+          {gi < groups.length - 1 && <span style={divider} />}
+        </React.Fragment>
       ))}
-    </Flex>
+    </div>
   );
 }
 
-interface SectionEditorProps {
+// ── Overflow menu (⋯) ─────────────────────────────────────────────────────────
+type MenuItem =
+  | { kind: "item"; label: string; onClick: () => void; danger?: boolean }
+  | { kind: "divider" };
+
+function OverflowMenu({ items }: { items: MenuItem[] }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [open]);
+
+  return (
+    <div ref={ref} style={{ position: "relative" }}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-label="More actions"
+        style={{
+          width: 28,
+          height: 28,
+          borderRadius: 6,
+          color: "var(--fg-3)",
+          display: "grid",
+          placeItems: "center",
+          cursor: "pointer",
+          background: open ? "var(--hover)" : "transparent",
+          border: "none",
+        }}
+      >
+        {IcDots}
+      </button>
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "calc(100% + 4px)",
+            right: 0,
+            minWidth: 180,
+            background: "var(--bg-1)",
+            border: "1px solid var(--border)",
+            borderRadius: 8,
+            boxShadow: "0 6px 20px rgba(0,0,0,0.4)",
+            padding: 4,
+            zIndex: 20,
+          }}
+        >
+          {items.map((it, i) => {
+            if (it.kind === "divider") {
+              return <div key={`d-${i}`} style={{ height: 1, background: "var(--border-soft)", margin: "4px 0" }} />;
+            }
+            return (
+              <button
+                key={`${i}-${it.label}`}
+                type="button"
+                onClick={() => { setOpen(false); it.onClick(); }}
+                style={{
+                  display: "block",
+                  width: "100%",
+                  textAlign: "left",
+                  padding: "7px 10px",
+                  borderRadius: 5,
+                  background: "transparent",
+                  border: "none",
+                  color: it.danger ? "var(--danger)" : "var(--fg)",
+                  fontSize: 12,
+                  cursor: "pointer",
+                }}
+                onMouseEnter={(e) => (e.currentTarget.style.background = "var(--hover)")}
+                onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+              >
+                {it.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Section card ──────────────────────────────────────────────────────────────
+interface SectionCardProps {
   section: PromptSection;
+  index: number;
+  active: boolean;
   collapsed: boolean;
+  persisted: boolean;
   isDragging: boolean;
   dropIndicator: "above" | "below" | null;
-  onChange: (updated: PromptSection) => void;
-  onRemove: () => void;
+  onChange: (next: PromptSection) => void;
+  onJumpHere: () => void;
   onToggleCollapsed: () => void;
   onInsertAbove: () => void;
   onInsertBelow: () => void;
-  onPersist: () => void;
+  onDuplicate: () => void;
+  onTogglePersist: () => void;
+  onRemove: () => void;
   onDragStart: (e: React.DragEvent) => void;
   onDragEnd: () => void;
   onDragOver: (e: React.DragEvent) => void;
   onDragLeave: () => void;
   onDrop: (e: React.DragEvent) => void;
+  sectionRef: (el: HTMLDivElement | null) => void;
 }
 
-function SectionEditor({
+const SectionCard = React.memo(function SectionCard({
   section,
+  index,
+  active,
   collapsed,
+  persisted,
   isDragging,
   dropIndicator,
   onChange,
-  onRemove,
+  onJumpHere,
   onToggleCollapsed,
   onInsertAbove,
   onInsertBelow,
-  onPersist,
+  onDuplicate,
+  onTogglePersist,
+  onRemove,
   onDragStart,
   onDragEnd,
   onDragOver,
   onDragLeave,
   onDrop,
-}: SectionEditorProps) {
+  sectionRef,
+}: SectionCardProps) {
   const taRef = useRef<HTMLTextAreaElement>(null);
 
   const handleInsert = (before: string, after = "") => {
@@ -156,7 +343,6 @@ function SectionEditor({
     const end = ta.selectionEnd;
     const selected = ta.value.slice(start, end);
 
-    // Bullet on a multi-line selection: prefix each non-empty line independently
     if (before === "- " && !after && selected.includes("\n")) {
       const prefixed = selected
         .split("\n")
@@ -176,362 +362,844 @@ function SectionEditor({
     onChange({ ...section, content: next });
     setTimeout(() => {
       ta.focus();
-      ta.setSelectionRange(
-        start + before.length,
-        start + before.length + selected.length
-      );
+      ta.setSelectionRange(start + before.length, start + before.length + selected.length);
     }, 0);
   };
 
+  const numLabel = String(index).padStart(2, "0");
+  const tokens = approximateTokens(section.content);
+
+  const borderColor = isDragging
+    ? "var(--border-soft)"
+    : active
+    ? "rgba(20, 150, 255, 0.4)"
+    : "var(--border)";
+
   return (
     <div
+      ref={sectionRef}
+      data-section-id={section.id}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
+      onClick={onJumpHere}
       style={{
-        background: "var(--dt-color-background-container-default)",
-        border: "1px solid var(--dt-color-border-default)",
+        background: "var(--bg-1)",
+        border: `1px solid ${borderColor}`,
         borderTop:
-          dropIndicator === "above"
-            ? "3px solid #BEDF2A"
-            : "2px solid #1496FF",
+          dropIndicator === "above" ? "3px solid var(--dt-lime)" : `1px solid ${borderColor}`,
         borderBottom:
-          dropIndicator === "below"
-            ? "3px solid #BEDF2A"
-            : "1px solid var(--dt-color-border-default)",
-        borderRadius: 6,
+          dropIndicator === "below" ? "3px solid var(--dt-lime)" : `1px solid ${borderColor}`,
+        borderRadius: 12,
+        overflow: "hidden",
         opacity: isDragging ? 0.4 : 1,
-        transition: "opacity 80ms, border-color 80ms",
+        transition: "border-color 80ms, opacity 80ms",
+        scrollMarginTop: 220,
       }}
     >
+      {/* Section head */}
       <div
-        draggable
-        onDragStart={onDragStart}
-        onDragEnd={onDragEnd}
         style={{
-          background: HEADER_ORANGE,
-          padding: "10px 16px",
           display: "flex",
           alignItems: "center",
-          gap: 10,
-          cursor: "grab",
-          borderTopLeftRadius: 4,
-          borderTopRightRadius: 4,
-          borderBottom: "1px solid var(--dt-color-border-default)",
-          userSelect: "none",
+          gap: 12,
+          padding: "14px 18px",
+          borderBottom: collapsed ? "none" : "1px solid var(--border-soft)",
         }}
-        title="Drag to reorder"
       >
         <span
-          aria-hidden
-          style={{
-            color: "var(--dt-color-text-secondary)",
-            fontSize: 14,
-            letterSpacing: -2,
-            fontFamily: "monospace",
-            lineHeight: 1,
-          }}
+          draggable
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+          title="Drag to reorder"
+          style={{ color: "var(--fg-mute)", cursor: "grab", display: "flex" }}
         >
-          ⋮⋮
+          {IcDrag}
         </span>
         <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleCollapsed();
-          }}
+          type="button"
+          onClick={(e) => { e.stopPropagation(); onToggleCollapsed(); }}
           title={collapsed ? "Expand" : "Collapse"}
           style={{
             background: "transparent",
-            border: "1px solid var(--dt-color-border-default)",
-            color: "var(--dt-color-text-primary)",
+            border: "none",
+            color: "var(--fg-3)",
             cursor: "pointer",
-            fontSize: 12,
-            padding: "0 4px",
-            width: 24,
-            height: 24,
-            textAlign: "center",
-            borderRadius: 3,
+            display: "flex",
+            padding: 0,
+            transform: collapsed ? "rotate(-90deg)" : "rotate(0deg)",
+            transition: "transform 120ms",
           }}
         >
-          {collapsed ? "▶" : "▼"}
+          {IcChevron}
         </button>
-        <span
-          style={{
-            color: "#1496FF",
-            fontSize: 13,
-            fontWeight: 700,
-            letterSpacing: 1,
-            textTransform: "uppercase",
-            flex: 1,
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-          }}
-        >
-          {section.name || "Preamble (no heading)"}
+        <span style={{ fontFamily: "IBM Plex Mono, ui-monospace, monospace", fontSize: 11, color: "var(--fg-mute)", minWidth: 22 }}>
+          {numLabel}
         </span>
-        {section.name.trim() && (
-          <Button variant="default" style={BTN_BORDER} onClick={onPersist} title="Save as template">
-            Persist
-          </Button>
+        <input
+          value={section.name}
+          onChange={(e) => onChange({ ...section, name: e.target.value })}
+          placeholder="Section title"
+          style={{
+            flex: 1,
+            background: "transparent",
+            border: "none",
+            outline: "none",
+            color: "var(--fg)",
+            fontSize: 14,
+            fontWeight: 600,
+            padding: 0,
+            minWidth: 80,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        />
+        {!section.name.trim() && (
+          <span style={{ fontFamily: "IBM Plex Mono, ui-monospace, monospace", fontSize: 11, color: "var(--fg-3)", whiteSpace: "nowrap" }}>
+            · no heading
+          </span>
         )}
-        <Button variant="default" style={BTN_BORDER} onClick={onInsertAbove}>
-          + Above
-        </Button>
-        <Button variant="default" style={BTN_BORDER} onClick={onInsertBelow}>
-          + Below
-        </Button>
-        <Button variant="emphasized" color="critical" style={BTN_BORDER} onClick={onRemove}>
-          Remove
-        </Button>
+        {persisted && (
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              fontSize: 10,
+              padding: "3px 8px",
+              borderRadius: 4,
+              background: "rgba(115, 190, 40, 0.12)",
+              color: "var(--dt-green)",
+              border: "1px solid rgba(115, 190, 40, 0.25)",
+              textTransform: "uppercase",
+              letterSpacing: "0.08em",
+              fontWeight: 600,
+              whiteSpace: "nowrap",
+            }}
+          >
+            {IcCheck} Persisted
+          </span>
+        )}
+        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 2 }} onClick={(e) => e.stopPropagation()}>
+          <OverflowMenu
+            items={[
+              { kind: "item", label: "Insert above", onClick: onInsertAbove },
+              { kind: "item", label: "Insert below", onClick: onInsertBelow },
+              { kind: "item", label: "Duplicate", onClick: onDuplicate },
+              { kind: "item", label: persisted ? "Unpersist" : "Persist", onClick: onTogglePersist },
+              { kind: "divider" },
+              { kind: "item", label: "Remove", danger: true, onClick: onRemove },
+            ]}
+          />
+        </div>
       </div>
 
+      {/* Section body */}
       {!collapsed && (
-        <Flex flexDirection="column" gap={8} style={{ padding: 16 }}>
-          <input
-            value={section.name}
-            onChange={(e) => onChange({ ...section, name: e.target.value })}
-            placeholder="Section name (e.g. Goal). Leave empty for a headerless preamble."
-            style={{
-              background: "var(--dt-color-background-input-default)",
-              border: "1px solid var(--dt-color-border-default)",
-              borderRadius: 4,
-              color: "var(--dt-color-text-primary)",
-              padding: "6px 10px",
-              fontSize: 14,
-              fontWeight: 600,
-            }}
-          />
-          <MarkdownToolbar onInsert={handleInsert} />
+        <div style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: 12 }} onClick={(e) => e.stopPropagation()}>
+          <SegmentedMdToolbar onInsert={handleInsert} />
           <textarea
             ref={taRef}
             value={section.content}
             onChange={(e) => onChange({ ...section, content: e.target.value })}
-            placeholder="Section content…"
-            rows={8}
+            placeholder="Section content (Markdown)…"
+            rows={Math.max(6, Math.min(20, section.content.split("\n").length + 2))}
+            spellCheck={false}
             style={{
               width: "100%",
-              background: "var(--dt-color-background-base-default)",
-              border: "1px solid #1496FF",
-              borderRadius: 4,
-              color: "var(--dt-color-text-primary)",
-              padding: "8px 10px",
+              background: "var(--bg)",
+              border: "1px solid var(--border)",
+              borderRadius: 8,
+              padding: 16,
+              fontFamily: "IBM Plex Mono, ui-monospace, monospace",
               fontSize: 13,
-              fontFamily: "monospace",
+              lineHeight: 1.6,
+              color: "var(--fg)",
               resize: "vertical",
               boxSizing: "border-box",
+              outline: "none",
             }}
           />
-        </Flex>
+          <div
+            style={{
+              display: "flex",
+              gap: 14,
+              fontSize: 11,
+              color: "var(--fg-mute)",
+              fontFamily: "IBM Plex Mono, ui-monospace, monospace",
+            }}
+          >
+            <span>{tokens} tokens</span>
+            <span>·</span>
+            <span>Markdown</span>
+            <span style={{ marginLeft: "auto" }}>⌘+/ for commands</span>
+          </div>
+        </div>
       )}
+    </div>
+  );
+});
+
+// ── Outline rail ──────────────────────────────────────────────────────────────
+interface OutlineRailProps {
+  sections: PromptSection[];
+  activeId: string | null;
+  draggedId: string | null;
+  dropTargetId: string | null;
+  dropPosition: "above" | "below" | null;
+  onJump: (id: string) => void;
+  onAddSection: () => void;
+  onDragStart: (id: string) => (e: React.DragEvent) => void;
+  onDragEnd: () => void;
+  onDragOver: (id: string) => (e: React.DragEvent) => void;
+  onDragLeave: (id: string) => () => void;
+  onDrop: (id: string) => (e: React.DragEvent) => void;
+}
+
+function OutlineRail({
+  sections,
+  activeId,
+  draggedId,
+  dropTargetId,
+  dropPosition,
+  onJump,
+  onAddSection,
+  onDragStart,
+  onDragEnd,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+}: OutlineRailProps) {
+  return (
+    <div
+      style={{
+        borderRight: "1px solid var(--border-soft)",
+        padding: "20px 14px",
+        display: "flex",
+        flexDirection: "column",
+        gap: 2,
+        background: "rgba(19, 24, 38, 0.4)",
+        overflowY: "auto",
+        position: "sticky",
+        top: 0,
+        alignSelf: "flex-start",
+        maxHeight: "calc(100vh - 56px)",
+        minWidth: 0,
+      }}
+    >
+      <div
+        style={{
+          fontSize: 10,
+          letterSpacing: "0.14em",
+          textTransform: "uppercase",
+          color: "var(--fg-mute)",
+          padding: "0 8px 10px",
+        }}
+      >
+        Outline
+      </div>
+      {sections.map((s, i) => {
+        const active = activeId === s.id;
+        const isDropTarget = dropTargetId === s.id;
+        const numLabel = String(i).padStart(2, "0");
+        return (
+          <div
+            key={s.id}
+            onDragOver={onDragOver(s.id)}
+            onDragLeave={onDragLeave(s.id)}
+            onDrop={onDrop(s.id)}
+            style={{
+              borderTop: isDropTarget && dropPosition === "above" ? "2px solid var(--dt-lime)" : "2px solid transparent",
+              borderBottom: isDropTarget && dropPosition === "below" ? "2px solid var(--dt-lime)" : "2px solid transparent",
+              opacity: draggedId === s.id ? 0.4 : 1,
+            }}
+          >
+            <div
+              onClick={() => onJump(s.id)}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                padding: "8px 10px",
+                borderRadius: 6,
+                background: active ? "rgba(20, 150, 255, 0.10)" : "transparent",
+                color: active ? "var(--fg)" : "var(--fg-2)",
+                cursor: "pointer",
+                fontSize: 13,
+                borderLeft: active ? "2px solid var(--dt-blue)" : "2px solid transparent",
+                minWidth: 0,
+              }}
+            >
+              <span
+                style={{
+                  fontFamily: "IBM Plex Mono, ui-monospace, monospace",
+                  fontSize: 11,
+                  color: "var(--fg-mute)",
+                  width: 20,
+                  flexShrink: 0,
+                }}
+              >
+                {numLabel}
+              </span>
+              <span
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {s.name.trim() || "Preamble"}
+              </span>
+              <span
+                draggable
+                onDragStart={onDragStart(s.id)}
+                onDragEnd={onDragEnd}
+                style={{ color: "var(--fg-mute)", cursor: "grab", opacity: 0.5, display: "flex" }}
+                title="Drag to reorder"
+              >
+                {IcDrag}
+              </span>
+            </div>
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        onClick={onAddSection}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: 10,
+          marginTop: 8,
+          borderRadius: 6,
+          border: "1px dashed var(--border)",
+          color: "var(--fg-3)",
+          fontSize: 12,
+          justifyContent: "center",
+          cursor: "pointer",
+          background: "transparent",
+        }}
+      >
+        {IcPlus} Add section
+      </button>
     </div>
   );
 }
 
+// ── Slide-over panel (right-side drawer) ──────────────────────────────────────
+function SlideOver({
+  open,
+  onClose,
+  title,
+  children,
+  width = 540,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  children: React.ReactNode;
+  width?: number;
+}) {
+  if (!open) return null;
+  return (
+    <>
+      <div
+        onClick={onClose}
+        style={{
+          position: "fixed",
+          inset: 0,
+          background: "rgba(0,0,0,0.4)",
+          zIndex: 30,
+        }}
+      />
+      <div
+        style={{
+          position: "fixed",
+          top: 0,
+          right: 0,
+          bottom: 0,
+          width,
+          maxWidth: "100vw",
+          background: "var(--bg-1)",
+          borderLeft: "1px solid var(--border)",
+          zIndex: 31,
+          display: "flex",
+          flexDirection: "column",
+          boxShadow: "-8px 0 24px rgba(0,0,0,0.4)",
+        }}
+      >
+        <div
+          style={{
+            padding: "16px 20px",
+            borderBottom: "1px solid var(--border-soft)",
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+          }}
+        >
+          <div style={{ fontSize: 14, fontWeight: 600, color: "var(--fg)" }}>{title}</div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            style={{
+              marginLeft: "auto",
+              background: "transparent",
+              border: "none",
+              color: "var(--fg-3)",
+              cursor: "pointer",
+              display: "flex",
+              padding: 4,
+            }}
+          >
+            {IcX}
+          </button>
+        </div>
+        <div style={{ flex: 1, overflowY: "auto", padding: 20 }}>{children}</div>
+      </div>
+    </>
+  );
+}
+
+// ── Page ──────────────────────────────────────────────────────────────────────
 export const SystemPromptPage = () => {
   const location = useLocation();
+
+  // Core prompt state
   const [sections, setSections] = useState<PromptSection[]>([
     { id: uid(), name: "Goal", content: "" },
   ]);
+  const [persistFlagged, setPersistFlagged] = useState<Set<string>>(new Set());
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
+  const [promptName, setPromptName] = useState("");
+  const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
+
+  // History
   const [history, setHistory] = useState<PromptEntry[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [promptName, setPromptName] = useState("");
-  const [showHistory, setShowHistory] = useState(false);
-  const [historyIndex, setHistoryIndex] = useState(0);
-  const [showSkillsTable, setShowSkillsTable] = useState(false);
+
+  // Skills + recommendations
   const [skillsTable, setSkillsTable] = useState<Skill[]>([]);
-  const [skillsTableLoading, setSkillsTableLoading] = useState(false);
-  const [tableSort, setTableSort] = useState<"none" | "asc" | "desc">("none");
-  const [tableFilterSource, setTableFilterSource] = useState("all");
-  const [tableFilterCategory, setTableFilterCategory] = useState("all");
-  const [tableFilterPlatform, setTableFilterPlatform] = useState("all");
-  const [tableSearch, setTableSearch] = useState("");
-  const [tablePage, setTablePage] = useState(0);
-  const TABLE_PAGE_SIZE = 10;
-  const [addedSkillId, setAddedSkillId] = useState<string | null>(null);
+  const [skillsLoaded, setSkillsLoaded] = useState(false);
+  const [skillsLoading, setSkillsLoading] = useState(false);
   const [selectedSkillIds, setSelectedSkillIds] = useState<Set<string>>(new Set());
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [recommendations, setRecommendations] = useState<SkillRecommendation[]>([]);
   const [recommendLoading, setRecommendLoading] = useState(false);
   const [recommendError, setRecommendError] = useState<string | null>(null);
+
+  // Skills table filters
+  const [tableFilterSource, setTableFilterSource] = useState("all");
+  const [tableFilterCategory, setTableFilterCategory] = useState("all");
+  const [tableSearch, setTableSearch] = useState("");
+
+  // Settings + creds
+  const [settings, setSettings] = useState<AppSettings | null>(null);
   const [anthropicKey, setAnthropicKey] = useState<string | null>(null);
+  const [promptsIsPublic, setPromptsIsPublic] = useState<boolean | null>(null);
   const autoRecommendTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Drag state (shared between outline and section cards)
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [dropPosition, setDropPosition] = useState<"above" | "below" | null>(null);
-  const [previewMode, setPreviewMode] = useState<"rendered" | "raw">("rendered");
-  const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [fetching, setFetching] = useState(false);
-  const [promptsIsPublic, setPromptsIsPublic] = useState<boolean | null>(null);
-  const sessionRestored = useRef(false);
 
-  // Restore state from sessionStorage on mount
+  // Autosave state
+  const [autosaveStatus, setAutosaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [autosaveAt, setAutosaveAt] = useState<string | null>(null);
+  const autosaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initialHydrated = useRef(false);
+
+  // Preview
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewMode, setPreviewMode] = useState<"rendered" | "raw">("rendered");
+
+  // ── Hydration: prompt-draft (DT doc) → session storage fallback ─────────────
   useEffect(() => {
-    try {
-      const saved = sessionStorage.getItem(SS_KEY);
-      if (saved) {
-        const { sections: s, promptName: n } = JSON.parse(saved) as {
-          sections: PromptSection[];
-          promptName: string;
-        };
-        if (Array.isArray(s) && s.length > 0) setSections(s);
-        if (typeof n === "string") setPromptName(n);
-      }
-    } catch {}
-    sessionRestored.current = true;
+    let cancelled = false;
+    (async () => {
+      try {
+        const draft = await loadPromptDraft();
+        if (cancelled) return;
+        if (draft && Array.isArray(draft.sections) && draft.sections.length > 0) {
+          setSections(draft.sections);
+          setPromptName(draft.name ?? "");
+          setPersistFlagged(new Set(draft.persistFlagged ?? []));
+          setAutosaveAt(draft.updatedAt ?? null);
+          setAutosaveStatus("saved");
+          initialHydrated.current = true;
+          return;
+        }
+      } catch {}
+      try {
+        const saved = sessionStorage.getItem(SS_KEY);
+        if (saved) {
+          const { sections: s, promptName: n, persistFlagged: pf } = JSON.parse(saved) as {
+            sections: PromptSection[];
+            promptName: string;
+            persistFlagged?: string[];
+          };
+          if (Array.isArray(s) && s.length > 0) setSections(s);
+          if (typeof n === "string") setPromptName(n);
+          if (Array.isArray(pf)) setPersistFlagged(new Set(pf));
+        }
+      } catch {}
+      initialHydrated.current = true;
+    })();
+    return () => { cancelled = true; };
   }, []);
 
-  // Persist state to sessionStorage on every change
+  // ── Persist to sessionStorage on every change ───────────────────────────────
   useEffect(() => {
-    if (!sessionRestored.current) return;
+    if (!initialHydrated.current) return;
     try {
-      sessionStorage.setItem(SS_KEY, JSON.stringify({ sections, promptName }));
+      sessionStorage.setItem(
+        SS_KEY,
+        JSON.stringify({ sections, promptName, persistFlagged: [...persistFlagged] })
+      );
     } catch {}
-  }, [sections, promptName]);
+  }, [sections, promptName, persistFlagged]);
 
-  // Accept pre-selected skill IDs from Topology "Seed Prompt" / "Build from cluster"
+  // ── Debounced autosave to prompt-draft DT doc ───────────────────────────────
+  useEffect(() => {
+    if (!initialHydrated.current) return;
+    if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
+    setAutosaveStatus("idle");
+    autosaveTimer.current = setTimeout(async () => {
+      setAutosaveStatus("saving");
+      try {
+        const now = new Date().toISOString();
+        await savePromptDraft({
+          name: promptName,
+          sections,
+          persistFlagged: [...persistFlagged],
+          updatedAt: now,
+        });
+        setAutosaveAt(now);
+        setAutosaveStatus("saved");
+      } catch (e) {
+        console.error("[SystemPrompt] autosave:", e);
+        setAutosaveStatus("error");
+      }
+    }, AUTOSAVE_DEBOUNCE_MS);
+    return () => {
+      if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
+    };
+  }, [sections, promptName, persistFlagged]);
+
+  // ── Initial data load ────────────────────────────────────────────────────────
+  useEffect(() => {
+    loadPrompts().then(setHistory).catch((e) => console.error("[SystemPrompt] load history:", e)).finally(() => setLoadingHistory(false));
+    loadSettings().then(setSettings).catch((e) => console.error("[SystemPrompt] load settings:", e));
+    loadAnthropicKey().then(setAnthropicKey).catch(() => {});
+    loadPromptsVisibility().then(setPromptsIsPublic).catch(() => {});
+  }, []);
+
+  // ── Pre-selected skills (from Topology Seed) ─────────────────────────────────
   useEffect(() => {
     const state = location.state as { preSelectedSkillIds?: string[] } | null;
     if (!state?.preSelectedSkillIds?.length) return;
     const seedIds = state.preSelectedSkillIds;
-    setShowSkillsTable(true);
-    if (skillsTable.length > 0) {
-      setSelectedSkillIds(new Set(seedIds));
-    } else {
-      setSkillsTableLoading(true);
-      listSkills()
-        .then((skills) => {
-          setSkillsTable(skills);
-          setSelectedSkillIds(new Set(seedIds));
-        })
-        .catch((e) => console.error("[SystemPrompt] seed load:", e))
-        .finally(() => setSkillsTableLoading(false));
-    }
+    setSkillsOpen(true);
+    void ensureSkillsLoaded().then(() => setSelectedSkillIds(new Set(seedIds)));
   }, [location.state]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    loadPrompts()
-      .then(setHistory)
-      .catch((e) => console.error("[SystemPrompt] load history:", e))
-      .finally(() => setLoadingHistory(false));
+  const ensureSkillsLoaded = useCallback(async () => {
+    if (skillsLoaded || skillsLoading) return;
+    setSkillsLoading(true);
+    try {
+      const sk = await listSkills();
+      setSkillsTable(sk);
+      setSkillsLoaded(true);
+    } catch (e) {
+      console.error("[SystemPrompt] load skills:", e);
+    } finally {
+      setSkillsLoading(false);
+    }
+  }, [skillsLoaded, skillsLoading]);
 
-    loadSettings()
-      .then(setSettings)
-      .catch((e) => console.error("[SystemPrompt] load settings:", e));
-
-    loadAnthropicKey()
-      .then(setAnthropicKey)
-      .catch(() => {});
-
-    loadPromptsVisibility()
-      .then(setPromptsIsPublic)
-      .catch(() => {});
+  // ── Scrollspy for outline rail ───────────────────────────────────────────────
+  const sectionRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const setSectionRef = useCallback((id: string) => (el: HTMLDivElement | null) => {
+    if (el) sectionRefs.current.set(id, el);
+    else sectionRefs.current.delete(id);
   }, []);
 
-  const addSection = () =>
-    setSections((prev) => [...prev, { id: uid(), name: "", content: "" }]);
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length > 0) {
+          const id = (visible[0].target as HTMLElement).dataset.sectionId;
+          if (id) setActiveSectionId(id);
+        }
+      },
+      { rootMargin: "-30% 0px -50% 0px", threshold: [0, 0.25, 0.5, 1] }
+    );
+    for (const el of sectionRefs.current.values()) observer.observe(el);
+    return () => observer.disconnect();
+  }, [sections]);
 
-  const insertSectionAt = (index: number) => {
-    const newSection: PromptSection = { id: uid(), name: "", content: "" };
+  // ── Section mutations ────────────────────────────────────────────────────────
+  const addSection = useCallback(() => {
+    const ns: PromptSection = { id: uid(), name: "", content: "" };
+    setSections((prev) => [...prev, ns]);
+    setActiveSectionId(ns.id);
+    setTimeout(() => sectionRefs.current.get(ns.id)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  }, []);
+
+  const insertSectionAt = useCallback((index: number) => {
+    const ns: PromptSection = { id: uid(), name: "", content: "" };
     setSections((prev) => {
       const next = [...prev];
-      next.splice(index, 0, newSection);
+      next.splice(index, 0, ns);
       return next;
     });
-  };
+    setActiveSectionId(ns.id);
+  }, []);
 
-  const updateSection = (updated: PromptSection) => {
-    setSections((prev) =>
-      prev.map((s) => {
-        if (s.id !== updated.id) return s;
-        // Pre-fill content from template when name changes and content is empty
-        if (
-          updated.name !== s.name &&
-          !updated.content.trim() &&
-          settings?.sectionTemplates
-        ) {
-          const key = Object.keys(settings.sectionTemplates).find(
-            (k) => k.toLowerCase() === updated.name.toLowerCase()
-          );
-          if (key) {
-            return { ...updated, content: settings.sectionTemplates![key] };
+  const updateSection = useCallback(
+    (updated: PromptSection) => {
+      setSections((prev) =>
+        prev.map((s) => {
+          if (s.id !== updated.id) return s;
+          if (
+            updated.name !== s.name &&
+            !updated.content.trim() &&
+            settings?.sectionTemplates
+          ) {
+            const key = Object.keys(settings.sectionTemplates).find(
+              (k) => k.toLowerCase() === updated.name.toLowerCase()
+            );
+            if (key) {
+              return { ...updated, content: settings.sectionTemplates![key] };
+            }
           }
-        }
-        return updated;
-      })
-    );
-  };
+          return updated;
+        })
+      );
+    },
+    [settings]
+  );
 
-  const removeSection = (id: string) =>
+  const removeSection = useCallback((id: string) => {
     setSections((prev) => prev.filter((s) => s.id !== id));
+    setPersistFlagged((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
 
-  const toggleCollapsed = (id: string) =>
+  const duplicateSection = useCallback((id: string) => {
+    setSections((prev) => {
+      const idx = prev.findIndex((s) => s.id === id);
+      if (idx < 0) return prev;
+      const orig = prev[idx];
+      const copy: PromptSection = { id: uid(), name: orig.name, content: orig.content };
+      const next = [...prev];
+      next.splice(idx + 1, 0, copy);
+      return next;
+    });
+  }, []);
+
+  const toggleCollapsed = useCallback((id: string) => {
     setCollapsedMap((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
 
-  const persistSection = useCallback(
+  const togglePersist = useCallback(
     async (section: PromptSection) => {
+      const isPersisted = persistFlagged.has(section.id);
+      const nextFlagged = new Set(persistFlagged);
+      if (isPersisted) nextFlagged.delete(section.id);
+      else nextFlagged.add(section.id);
+      setPersistFlagged(nextFlagged);
+
       if (!section.name.trim()) return;
       try {
         const s = await loadSettings();
-        const updated = {
-          ...s,
-          sectionTemplates: {
-            ...(s.sectionTemplates ?? {}),
-            [section.name]: section.content,
-          },
-        };
+        const templates = { ...(s.sectionTemplates ?? {}) };
+        if (isPersisted) {
+          delete templates[section.name];
+        } else {
+          templates[section.name] = section.content;
+        }
+        const updated: AppSettings = { ...s, sectionTemplates: templates };
         await saveSettings(updated);
         setSettings(updated);
       } catch (e) {
-        console.error("[SystemPrompt] persist section:", e);
+        console.error("[SystemPrompt] toggle persist:", e);
       }
+    },
+    [persistFlagged]
+  );
+
+  // ── Drag & drop (shared by outline + section cards) ──────────────────────────
+  const handleDragStart = useCallback(
+    (id: string) => (e: React.DragEvent) => {
+      setDraggedId(id);
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", id);
     },
     []
   );
 
-  const addSkillToSection = (skill: Skill) => {
-    const skillPath = settings?.sourcePaths?.[skill.source] ?? "";
-    const pathPart = skillPath ? ` at \`${skillPath}\`` : "";
-    const head = `- Consider using \`/${skill.name}\`${pathPart} to assist.`;
-    const triggers = skill.context_triggers ?? [];
-    const block = triggers.length > 0
-      ? `${head}\n${triggers.map((t) => `  - ${t}`).join("\n")}`
-      : head;
-    setSections((prev) => {
-      const tasksIdx = prev.findIndex((s) => s.name.toLowerCase() === "tasks");
-      if (tasksIdx >= 0) {
-        const existing = prev[tasksIdx];
-        const newContent = existing.content ? `${existing.content}\n${block}` : block;
-        return prev.map((s, i) => i === tasksIdx ? { ...s, content: newContent } : s);
+  const handleDragEnd = useCallback(() => {
+    setDraggedId(null);
+    setDropTargetId(null);
+    setDropPosition(null);
+  }, []);
+
+  const handleDragOver = useCallback(
+    (id: string) => (e: React.DragEvent) => {
+      if (!draggedId || draggedId === id) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      const midpoint = rect.top + rect.height / 2;
+      const position: "above" | "below" = e.clientY < midpoint ? "above" : "below";
+      setDropTargetId(id);
+      setDropPosition(position);
+    },
+    [draggedId]
+  );
+
+  const handleDragLeave = useCallback(
+    (id: string) => () => {
+      if (dropTargetId === id) {
+        setDropTargetId(null);
+        setDropPosition(null);
       }
-      return [...prev, { id: uid(), name: "Tasks", content: block }];
-    });
-    setAddedSkillId(skill.id);
-    setTimeout(() => setAddedSkillId(null), 1500);
-  };
+    },
+    [dropTargetId]
+  );
 
-  const addSelectedSkills = () => {
-    const toAdd = skillsTable.filter((s) => selectedSkillIds.has(s.id));
-    for (const skill of toAdd) addSkillToSection(skill);
-    setSelectedSkillIds(new Set());
-  };
+  const handleDrop = useCallback(
+    (id: string) => (e: React.DragEvent) => {
+      e.preventDefault();
+      const sourceId = draggedId;
+      const targetId = id;
+      const position = dropPosition;
+      setDraggedId(null);
+      setDropTargetId(null);
+      setDropPosition(null);
+      if (!sourceId || sourceId === targetId || !position) return;
+      setSections((prev) => {
+        const sourceIndex = prev.findIndex((s) => s.id === sourceId);
+        if (sourceIndex < 0) return prev;
+        const without = prev.filter((s) => s.id !== sourceId);
+        const targetIndex = without.findIndex((s) => s.id === targetId);
+        if (targetIndex < 0) return prev;
+        const insertAt = position === "above" ? targetIndex : targetIndex + 1;
+        const next = [...without];
+        next.splice(insertAt, 0, prev[sourceIndex]);
+        return next;
+      });
+    },
+    [draggedId, dropPosition]
+  );
 
-  const toggleSelectSkill = (id: string) => {
-    setSelectedSkillIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  };
+  // ── Save / load / download / starter ────────────────────────────────────────
+  const saveToHistory = useCallback(async () => {
+    const { skill_ids, section_placements } = extractSkillIdsFromSections(sections, skillsTable);
+    const entry: PromptEntry = {
+      id: uid(),
+      name: promptName.trim() || `Prompt ${new Date().toLocaleString()}`,
+      sections,
+      createdAt: new Date().toISOString(),
+      skill_ids,
+      section_placements,
+      persist_flagged: [...persistFlagged],
+    };
+    const updated = [entry, ...history].slice(0, 50);
+    setSaving(true);
+    try {
+      await savePrompts(updated);
+      setHistory(updated);
+      await clearPromptDraft();
+      setError(null);
+    } catch (e) {
+      setError(`Save failed: ${String(e)}`);
+      console.error("[SystemPrompt] save:", e);
+    } finally {
+      setSaving(false);
+    }
+  }, [sections, promptName, history, skillsTable, persistFlagged]);
 
-  const toggleSelectAll = (ids: string[]) => {
-    setSelectedSkillIds((prev) => {
-      if (ids.every((id) => prev.has(id))) return new Set();
-      return new Set(ids);
-    });
-  };
+  const loadFromHistory = useCallback((entry: PromptEntry) => {
+    setSections(entry.sections.map((s) => ({ ...s, id: uid() })));
+    setCollapsedMap({});
+    setPromptName(entry.name);
+    setPersistFlagged(new Set(entry.persist_flagged ?? []));
+    setHistoryOpen(false);
+  }, []);
+
+  const deleteFromHistory = useCallback(
+    async (id: string) => {
+      const updated = history.filter((h) => h.id !== id);
+      try {
+        await savePrompts(updated);
+        setHistory(updated);
+      } catch (e) {
+        console.error("[SystemPrompt] delete history:", e);
+      }
+    },
+    [history]
+  );
+
+  const loadStarter = useCallback(() => {
+    const newSections = STARTER_SECTIONS.map((s) => ({ ...s, id: `${s.id}-${Date.now()}` }));
+    // Merge persisted section templates
+    if (settings?.sectionTemplates) {
+      for (const sec of newSections) {
+        const key = Object.keys(settings.sectionTemplates).find((k) => k.toLowerCase() === sec.name.toLowerCase());
+        if (key) sec.content = settings.sectionTemplates[key];
+      }
+    }
+    setSections(newSections);
+    setCollapsedMap({});
+  }, [settings]);
+
+  const downloadClaudeMd = useCallback(() => {
+    const md = assembleMd(sections);
+    const blob = new Blob([md], { type: "text/markdown" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "CLAUDE.md";
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [sections]);
+
+  // ── Skill helpers ────────────────────────────────────────────────────────────
+  const addSkillToSection = useCallback(
+    (skill: Skill) => {
+      const skillPath = settings?.sourcePaths?.[skill.source] ?? "";
+      const pathPart = skillPath ? ` at \`${skillPath}\`` : "";
+      const head = `- Consider using \`/${skill.name}\`${pathPart} to assist.`;
+      const triggers = skill.context_triggers ?? [];
+      const block = triggers.length > 0
+        ? `${head}\n${triggers.map((t) => `  - ${t}`).join("\n")}`
+        : head;
+      setSections((prev) => {
+        const tasksIdx = prev.findIndex((s) => s.name.toLowerCase() === "tasks");
+        if (tasksIdx >= 0) {
+          const existing = prev[tasksIdx];
+          const newContent = existing.content ? `${existing.content}\n${block}` : block;
+          return prev.map((s, i) => (i === tasksIdx ? { ...s, content: newContent } : s));
+        }
+        return [...prev, { id: uid(), name: "Tasks", content: block }];
+      });
+    },
+    [settings]
+  );
 
   const handleRecommend = useCallback(async () => {
     if (!anthropicKey) {
@@ -551,6 +1219,7 @@ export const SystemPromptPage = () => {
       if (skills.length === 0) {
         skills = await listSkills();
         setSkillsTable(skills);
+        setSkillsLoaded(true);
       }
       const config: EnrichConfig = {
         apiKey: anthropicKey,
@@ -570,813 +1239,645 @@ export const SystemPromptPage = () => {
     }
   }, [anthropicKey, sections, skillsTable, settings]);
 
-  // Auto-recommend: debounce Tasks section changes when autoRecommend is enabled
   useEffect(() => {
     if (!settings?.autoRecommend || !anthropicKey) return;
     const tasksSection = sections.find((s) => s.name.toLowerCase() === "tasks");
     if (!tasksSection?.content?.trim()) return;
     if (autoRecommendTimer.current) clearTimeout(autoRecommendTimer.current);
-    autoRecommendTimer.current = setTimeout(() => {
-      handleRecommend();
-    }, 2000);
-    return () => {
-      if (autoRecommendTimer.current) clearTimeout(autoRecommendTimer.current);
-    };
+    autoRecommendTimer.current = setTimeout(() => { handleRecommend(); }, 2000);
+    return () => { if (autoRecommendTimer.current) clearTimeout(autoRecommendTimer.current); };
   }, [sections, settings?.autoRecommend, anthropicKey, handleRecommend]);
 
-  const fetchClaudeMdFromApi = async () => {
-    if (!settings?.apiToken) {
-      setError("No API token configured. Add one in Settings.");
-      return;
-    }
-    setFetching(true);
-    setError(null);
+  // ── Derived metadata ─────────────────────────────────────────────────────────
+  const totalTokens = useMemo(
+    () => sections.reduce((sum, s) => sum + approximateTokens(s.content) + (s.name ? 4 : 0), 0),
+    [sections]
+  );
+
+  const referencedSkillsCount = useMemo(() => {
+    if (skillsTable.length === 0) return 0;
+    const { skill_ids } = extractSkillIdsFromSections(sections, skillsTable);
+    return new Set(skill_ids).size;
+  }, [sections, skillsTable]);
+
+  const versionLabel = useMemo(() => {
+    if (history.length === 0) return null;
+    const matched = history.findIndex((h) => h.name === promptName.trim());
+    if (matched >= 0) return `v${history.length - matched}`;
+    return `v${history.length + 1}`;
+  }, [history, promptName]);
+
+  const autosaveText = useMemo(() => {
+    if (autosaveStatus === "saving") return "Autosaving…";
+    if (autosaveStatus === "error") return "Autosave failed";
+    if (autosaveStatus === "saved" && autosaveAt) return `Edits autosaved · ${formatRelativeTime(autosaveAt)}`;
+    return "Edits autosaved";
+  }, [autosaveStatus, autosaveAt]);
+
+  const toggleVisibility = useCallback(async () => {
+    if (promptsIsPublic === null) return;
+    const next = !promptsIsPublic;
     try {
-      const base = window.location.origin;
-      const filter = `type == 'se-ai-fieldcraft' and name == 'prompts'`;
-      const listResp = await fetch(
-        `${base}/platform/document/v1/documents?filter=${encodeURIComponent(filter)}&pageSize=1`,
-        { headers: { Authorization: `Api-Token ${settings.apiToken}` } }
-      );
-      if (!listResp.ok) throw new Error(`API error: ${listResp.status} ${listResp.statusText}`);
-      const list = await listResp.json() as { documents?: { id: string }[] };
-      const doc = list.documents?.[0];
-      if (!doc) throw new Error("No saved prompts document found in this environment.");
-
-      const contentResp = await fetch(
-        `${base}/platform/document/v1/documents/${doc.id}/content`,
-        { headers: { Authorization: `Api-Token ${settings.apiToken}` } }
-      );
-      if (!contentResp.ok) throw new Error(`Content error: ${contentResp.status}`);
-      const prompts = JSON.parse(await contentResp.text()) as PromptEntry[];
-      if (!prompts.length) throw new Error("No prompts saved yet.");
-
-      const entry = prompts[0];
-      setSections(entry.sections.map((s) => ({ ...s, id: uid() })));
-      setCollapsedMap({});
-      setPromptName(entry.name);
-      setShowHistory(false);
+      await setPromptsVisibility(next);
+      setPromptsIsPublic(next);
     } catch (e) {
-      setError(`Fetch failed: ${String(e)}`);
-    } finally {
-      setFetching(false);
+      console.error("[SystemPrompt] setPromptsVisibility:", e);
     }
-  };
+  }, [promptsIsPublic]);
 
-  const handleDragStart = (id: string) => (e: React.DragEvent) => {
-    setDraggedId(id);
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", id);
-  };
-
-  const handleDragEnd = () => {
-    setDraggedId(null);
-    setDropTargetId(null);
-    setDropPosition(null);
-  };
-
-  const handleDragOver = (id: string) => (e: React.DragEvent) => {
-    if (!draggedId || draggedId === id) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const midpoint = rect.top + rect.height / 2;
-    const position: "above" | "below" = e.clientY < midpoint ? "above" : "below";
-    setDropTargetId(id);
-    setDropPosition(position);
-  };
-
-  const handleDragLeave = (id: string) => () => {
-    if (dropTargetId === id) {
-      setDropTargetId(null);
-      setDropPosition(null);
-    }
-  };
-
-  const handleDrop = (id: string) => (e: React.DragEvent) => {
-    e.preventDefault();
-    const sourceId = draggedId;
-    const targetId = id;
-    const position = dropPosition;
-    setDraggedId(null);
-    setDropTargetId(null);
-    setDropPosition(null);
-    if (!sourceId || sourceId === targetId || !position) return;
-
-    setSections((prev) => {
-      const sourceIndex = prev.findIndex((s) => s.id === sourceId);
-      if (sourceIndex < 0) return prev;
-      const without = prev.filter((s) => s.id !== sourceId);
-      const targetIndex = without.findIndex((s) => s.id === targetId);
-      if (targetIndex < 0) return prev;
-      const insertAt = position === "above" ? targetIndex : targetIndex + 1;
-      const next = [...without];
-      next.splice(insertAt, 0, prev[sourceIndex]);
+  const toggleSelectSkill = (id: string) => {
+    setSelectedSkillIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
       return next;
     });
   };
 
-  const saveToHistory = useCallback(async () => {
-    const { skill_ids, section_placements, persist_flagged } =
-      extractSkillIdsFromSections(sections, skillsTable);
-    const entry: PromptEntry = {
-      id: uid(),
-      name: promptName.trim() || `Prompt ${new Date().toLocaleString()}`,
-      sections,
-      createdAt: new Date().toISOString(),
-      skill_ids,
-      section_placements,
-      persist_flagged,
-    };
-    const updated = [entry, ...history].slice(0, 50);
-    setSaving(true);
-    try {
-      await savePrompts(updated);
-      setHistory(updated);
-      setError(null);
-    } catch (e) {
-      setError(`Save failed: ${String(e)}`);
-      console.error("[SystemPrompt] save:", e);
-    } finally {
-      setSaving(false);
-    }
-  }, [sections, promptName, history, skillsTable]);
-
-  const loadFromHistory = (entry: PromptEntry) => {
-    setSections(entry.sections.map((s) => ({ ...s, id: uid() })));
-    setCollapsedMap({});
-    setPromptName(entry.name);
-    setShowHistory(false);
+  const addSelectedSkills = () => {
+    const toAdd = skillsTable.filter((s) => selectedSkillIds.has(s.id));
+    for (const skill of toAdd) addSkillToSection(skill);
+    setSelectedSkillIds(new Set());
   };
 
-  const deleteFromHistory = useCallback(
-    async (id: string) => {
-      const updated = history.filter((h) => h.id !== id);
-      try {
-        await savePrompts(updated);
-        setHistory(updated);
-      } catch (e) {
-        console.error("[SystemPrompt] delete history:", e);
-      }
-    },
-    [history]
-  );
-
-  const downloadClaudeMd = () => {
-    const md = assembleMd(sections);
-    const blob = new Blob([md], { type: "text/markdown" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "CLAUDE.md";
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const previewMd = assembleMd(sections);
+  // ── Render ───────────────────────────────────────────────────────────────────
+  const visibilityIsPrivate = promptsIsPublic === false;
+  const previewMd = useMemo(() => assembleMd(sections), [sections]);
 
   return (
-    <Flex flexDirection="column" padding={24} gap={20}>
-      <PageTitle title="System Prompt Builder" />
-
-      {promptName && (
-        <Text
-          style={{
-            fontSize: 15,
-            color: "#9C67D7",
-            fontWeight: 600,
-            marginTop: -12,
-            letterSpacing: 0.3,
-          }}
-        >
-          {promptName}
-        </Text>
-      )}
-
-      <Section title="Prompt Metadata" />
-      <Panel title="Prompt details" accentColor="#1496FF">
-        <Flex alignItems="flex-end" gap={12} flexWrap="wrap">
-          <Flex flexDirection="column" gap={4} style={{ flex: 1, minWidth: 240 }}>
-            <Text style={{ fontSize: 12, fontWeight: 600 }}>Prompt name</Text>
+    <div style={{ background: "var(--bg)", color: "var(--fg)", minHeight: "100%", display: "flex", flexDirection: "column" }}>
+      {/* ── Page header ─────────────────────────────────────────────────────── */}
+      <div
+        style={{
+          padding: "28px 36px 18px",
+          display: "flex",
+          alignItems: "flex-end",
+          gap: 24,
+          borderBottom: "1px solid var(--border-soft)",
+          flexWrap: "wrap",
+        }}
+      >
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--fg-3)", marginBottom: 10 }}>
+            <span>System Prompt</span>
+            <span style={{ width: 4, height: 4, borderRadius: "50%", background: "var(--fg-mute)" }} />
+            <span style={{ color: "var(--fg-2)" }}>{promptName.trim() || "Untitled"}</span>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
             <input
               value={promptName}
               onChange={(e) => setPromptName(e.target.value)}
-              placeholder="Optional name"
+              placeholder="Untitled prompt"
               style={{
-                background: "var(--dt-color-background-input-default)",
-                border: "1px solid var(--dt-color-border-default)",
-                borderRadius: 4,
-                color: "var(--dt-color-text-primary)",
-                padding: "6px 10px",
-                fontSize: 14,
-                height: 36,
+                background: "transparent",
+                border: "none",
+                outline: "none",
+                color: "var(--fg)",
+                fontSize: 30,
+                fontWeight: 600,
+                letterSpacing: "-0.015em",
+                padding: 0,
+                minWidth: 240,
+                maxWidth: 640,
               }}
             />
-          </Flex>
-          <Button
-            variant="default"
-            style={BTN_BORDER}
-            onClick={() => {
-              setSections(STARTER_SECTIONS.map((s) => ({ ...s, id: `${s.id}-${Date.now()}` })));
-              setCollapsedMap({});
-            }}
-          >
-            Load Starter CLAUDE.md
-          </Button>
-          <Button variant="emphasized" style={BTN_BORDER} onClick={() => setShowHistory((v) => !v)}>
-            {showHistory ? "Hide History" : "Load from History"}
-          </Button>
-          <Button variant="accent" style={BTN_BORDER} onClick={saveToHistory} disabled={saving}>
-            Save to History
-          </Button>
-          <Button
-            variant="default"
-            style={BTN_BORDER}
-            onClick={async () => {
-              setShowSkillsTable((v) => !v);
-              if (!showSkillsTable && skillsTable.length === 0) {
-                setSkillsTableLoading(true);
-                try {
-                  const skills = await listSkills();
-                  setSkillsTable(skills);
-                } catch (e) {
-                  console.error("[SystemPrompt] load skills:", e);
-                } finally {
-                  setSkillsTableLoading(false);
-                }
-              }
-            }}
-          >
-            {showSkillsTable ? "Hide Skills" : "View Skills"}
-          </Button>
-          <Button
-            variant="emphasized"
-            style={{ ...BTN_BORDER, borderColor: "#9C67D7" }}
-            onClick={handleRecommend}
-            disabled={recommendLoading || !anthropicKey}
-            title={anthropicKey ? "Recommend skills based on Tasks section content" : "Configure Anthropic API key in Settings first"}
-          >
-            {recommendLoading ? "Analyzing…" : "✦ Make Recommendation"}
-          </Button>
-          <Button variant="accent" style={BTN_BORDER} onClick={downloadClaudeMd}>
-            Download CLAUDE.md
-          </Button>
-          {promptsIsPublic !== null && (
-            <button
-              onClick={async () => {
-                const next = !promptsIsPublic;
-                try {
-                  await setPromptsVisibility(next);
-                  setPromptsIsPublic(next);
-                } catch (e) {
-                  console.error("[SystemPrompt] setPromptsVisibility:", e);
-                }
-              }}
-              title={promptsIsPublic ? "Prompt history is Public — click to make Private" : "Prompt history is Private — click to make Public"}
-              style={{
-                background: promptsIsPublic ? "rgba(115,190,40,0.15)" : "rgba(150,150,150,0.12)",
-                border: `1px solid ${promptsIsPublic ? "#73BE28" : "var(--dt-color-border-default)"}`,
-                color: promptsIsPublic ? "#73BE28" : "var(--dt-color-text-secondary)",
-                borderRadius: 4,
-                padding: "6px 12px",
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              {promptsIsPublic ? "🌐 Public" : "🔒 Private"}
-            </button>
-          )}
-        </Flex>
-
-        {/* History carousel — last 5 prompts */}
-        {showHistory && (
-          <div style={{ marginTop: 8, borderTop: "1px solid var(--dt-color-border-default)", paddingTop: 12 }}>
-            {loadingHistory ? (
-              <ProgressBar aria-label="Loading history…" />
-            ) : history.length === 0 ? (
-              <Text color="secondary" style={{ fontSize: 13 }}>No saved prompts yet.</Text>
-            ) : (
-              <Flex flexDirection="column" gap={8}>
-                {(() => {
-                  const slice = history.slice(0, 5);
-                  const idx = Math.min(historyIndex, slice.length - 1);
-                  const entry = slice[idx];
-                  return (
-                    <Flex alignItems="center" gap={12}>
-                      <button
-                        onClick={() => setHistoryIndex((i) => Math.max(0, i - 1))}
-                        disabled={idx === 0}
-                        style={{ background: "none", border: "1px solid var(--dt-color-border-default)", borderRadius: 4, color: "var(--dt-color-text-primary)", cursor: idx === 0 ? "default" : "pointer", padding: "4px 10px", opacity: idx === 0 ? 0.3 : 1 }}
-                      >◀</button>
-                      <Flex flexDirection="column" style={{ flex: 1 }}>
-                        <Text style={{ fontWeight: 600, fontSize: 13 }}>{entry.name}</Text>
-                        <Text color="secondary" style={{ fontSize: 11 }}>
-                          {new Date(entry.createdAt).toLocaleString()} · {entry.sections.length} section{entry.sections.length !== 1 ? "s" : ""} · {idx + 1} of {slice.length}
-                        </Text>
-                      </Flex>
-                      <button
-                        onClick={() => setHistoryIndex((i) => Math.min(slice.length - 1, i + 1))}
-                        disabled={idx === slice.length - 1}
-                        style={{ background: "none", border: "1px solid var(--dt-color-border-default)", borderRadius: 4, color: "var(--dt-color-text-primary)", cursor: idx === slice.length - 1 ? "default" : "pointer", padding: "4px 10px", opacity: idx === slice.length - 1 ? 0.3 : 1 }}
-                      >▶</button>
-                      <Button variant="emphasized" style={BTN_BORDER} onClick={() => loadFromHistory(entry)}>Load</Button>
-                      <Button variant="emphasized" color="critical" style={BTN_BORDER} onClick={() => deleteFromHistory(entry.id)}>Delete</Button>
-                      <Button
-                        variant="default"
-                        style={BTN_BORDER}
-                        onClick={fetchClaudeMdFromApi}
-                        disabled={fetching}
-                        title={settings?.apiToken ? "Fetch latest prompt from DT Document API" : "Configure API token in Settings first"}
-                      >
-                        {fetching ? "Fetching…" : "Fetch via API"}
-                      </Button>
-                    </Flex>
-                  );
-                })()}
-              </Flex>
+            {versionLabel && (
+              <span style={{ color: "var(--fg-3)", fontWeight: 400, fontSize: 22, fontFamily: "IBM Plex Mono, ui-monospace, monospace" }}>
+                {versionLabel}
+              </span>
+            )}
+            {promptsIsPublic !== null && (
+              <button
+                type="button"
+                onClick={toggleVisibility}
+                title={visibilityIsPrivate ? "Private — click to share" : "Shared — click to make private"}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 11,
+                  padding: "4px 10px",
+                  borderRadius: 999,
+                  background: visibilityIsPrivate ? "rgba(115, 190, 40, 0.12)" : "rgba(20, 150, 255, 0.12)",
+                  color: visibilityIsPrivate ? "var(--dt-green)" : "var(--dt-blue-soft)",
+                  border: `1px solid ${visibilityIsPrivate ? "rgba(115, 190, 40, 0.3)" : "rgba(20, 150, 255, 0.3)"}`,
+                  textTransform: "uppercase",
+                  letterSpacing: "0.1em",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                {visibilityIsPrivate ? IcLock : IcShare}
+                {visibilityIsPrivate ? "Private" : "Shared"}
+              </button>
             )}
           </div>
-        )}
+          <div
+            style={{
+              display: "flex",
+              gap: 18,
+              fontSize: 12,
+              color: "var(--fg-3)",
+              marginTop: 8,
+              alignItems: "center",
+              fontFamily: "IBM Plex Mono, ui-monospace, monospace",
+              flexWrap: "wrap",
+            }}
+          >
+            <span>{sections.length} sections</span>
+            <span style={{ color: "var(--fg-mute)" }}>·</span>
+            <span>{totalTokens.toLocaleString()} tokens</span>
+            <span style={{ color: "var(--fg-mute)" }}>·</span>
+            <span>{referencedSkillsCount} skills referenced</span>
+            <span style={{ color: "var(--fg-mute)" }}>·</span>
+            <span
+              style={{
+                color: autosaveStatus === "error" ? "var(--danger)" : "var(--dt-green)",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+              }}
+            >
+              {autosaveStatus === "saving" ? null : IcCheck}
+              {autosaveText}
+            </span>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <button
+            type="button"
+            onClick={handleRecommend}
+            disabled={recommendLoading || !anthropicKey}
+            title={anthropicKey ? "Recommend skills based on the Tasks section" : "Configure Anthropic API key in Settings first"}
+            style={{
+              ...btnGhost,
+              opacity: recommendLoading || !anthropicKey ? 0.5 : 1,
+              cursor: recommendLoading || !anthropicKey ? "not-allowed" : "pointer",
+            }}
+          >
+            {IcSparkle} {recommendLoading ? "Analyzing…" : "Make recommendation"}
+          </button>
+          <button type="button" onClick={downloadClaudeMd} style={btnGhost}>
+            {IcDown} Download
+          </button>
+          <button type="button" onClick={saveToHistory} disabled={saving} style={{ ...btnPrimary, opacity: saving ? 0.6 : 1 }}>
+            {IcSave} {saving ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </div>
 
-        {/* Skills reference table */}
-        {showSkillsTable && (
-          <div style={{ marginTop: 8, borderTop: "1px solid var(--dt-color-border-default)", paddingTop: 12 }}>
-            {skillsTableLoading ? (
-              <ProgressBar aria-label="Loading skills…" />
-            ) : skillsTable.length === 0 ? (
-              <Text color="secondary" style={{ fontSize: 13 }}>No skills uploaded yet.</Text>
-            ) : (() => {
-              // Compute unique filter options from the full table
-              const tableSources = Array.from(new Set(skillsTable.map((s) => s.source))).sort();
-              const tableCategories = Array.from(new Set(skillsTable.map((s) => s.category ?? "General"))).sort();
-              const tablePlatforms = Array.from(new Set(skillsTable.flatMap((s) => s.platform ? [s.platform] : []))).sort();
+      {/* ── Secondary toolbar ──────────────────────────────────────────────── */}
+      <div
+        style={{
+          padding: "10px 36px",
+          display: "flex",
+          alignItems: "center",
+          gap: 16,
+          borderBottom: "1px solid var(--border-soft)",
+          background: "rgba(19, 24, 38, 0.5)",
+          fontSize: 12,
+          color: "var(--fg-3)",
+          flexWrap: "wrap",
+        }}
+      >
+        <button type="button" onClick={loadStarter} style={subLinkAccent}>
+          {IcUp} Load starter
+        </button>
+        <button type="button" onClick={() => setHistoryOpen(true)} style={subLinkAccent}>
+          {IcHistory} History ({history.length})
+        </button>
+        <span style={{ width: 1, height: 18, background: "var(--border)" }} />
+        <button
+          type="button"
+          onClick={() => { setSkillsOpen(true); void ensureSkillsLoaded(); }}
+          style={subLink}
+        >
+          {IcLink} View {referencedSkillsCount > 0 ? referencedSkillsCount : "all"} skills
+        </button>
+        <button
+          type="button"
+          onClick={() => setPreviewOpen(true)}
+          style={subLink}
+        >
+          Preview CLAUDE.md
+        </button>
+        <span
+          style={{
+            marginLeft: "auto",
+            fontSize: 11,
+            color: autosaveStatus === "error" ? "var(--danger)" : "var(--fg-mute)",
+            fontFamily: "IBM Plex Mono, ui-monospace, monospace",
+          }}
+        >
+          {autosaveText}
+        </span>
+      </div>
 
-              // Apply filters
-              const filtered = skillsTable.filter((s) => {
-                if (tableFilterSource !== "all" && s.source !== tableFilterSource) return false;
-                if (tableFilterCategory !== "all" && (s.category ?? "General") !== tableFilterCategory) return false;
-                if (tableFilterPlatform !== "all" && (s.platform ?? "") !== tableFilterPlatform) return false;
-                if (tableSearch) {
-                  const needle = tableSearch.toLowerCase();
-                  const hay = `${s.name} ${s.description} ${(s.context_triggers ?? []).join(" ")} ${s.category ?? ""} ${s.platform ?? ""}`.toLowerCase();
-                  if (!hay.includes(needle)) return false;
-                }
-                return true;
-              });
-
-              // Sort
-              const sortedSkills = tableSort === "none"
-                ? filtered
-                : [...filtered].sort((a, b) => {
-                    const ca = (a.category ?? "General").toLowerCase();
-                    const cb = (b.category ?? "General").toLowerCase();
-                    return tableSort === "asc" ? ca.localeCompare(cb) : cb.localeCompare(ca);
-                  });
-
-              // Paginate
-              const totalPages = Math.max(1, Math.ceil(sortedSkills.length / TABLE_PAGE_SIZE));
-              const safePage = Math.min(tablePage, totalPages - 1);
-              const pageSkills = sortedSkills.slice(safePage * TABLE_PAGE_SIZE, (safePage + 1) * TABLE_PAGE_SIZE);
-              const allIds = pageSkills.map((s) => s.id);
-              const allSelected = allIds.length > 0 && allIds.every((id) => selectedSkillIds.has(id));
-
-              const inputStyle: React.CSSProperties = {
-                background: "var(--dt-color-background-input-default)",
-                border: "1px solid var(--dt-color-border-default)",
-                borderRadius: 4,
-                color: "var(--dt-color-text-primary)",
-                padding: "4px 8px",
-                fontSize: 12,
-                height: 28,
-                colorScheme: "dark",
-              };
-              const optStyle: React.CSSProperties = { background: "#0c1220", color: "#fff" };
-              return (
-                <div>
-                  {/* Filter bar */}
-                  <Flex gap={8} flexWrap="wrap" alignItems="center" style={{ marginBottom: 8 }}>
-                    <select
-                      value={tableFilterSource}
-                      onChange={(e) => { setTableFilterSource(e.target.value); setTablePage(0); }}
-                      style={inputStyle}
+      {/* ── Recommendations strip ──────────────────────────────────────────── */}
+      {(recommendations.length > 0 || recommendError) && (
+        <div
+          style={{
+            padding: "12px 36px",
+            borderBottom: "1px solid var(--border-soft)",
+            background: "rgba(139, 71, 199, 0.06)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: recommendError ? 0 : 8 }}>
+            <span style={{ color: "var(--dt-purple-soft)", fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>
+              AI Recommendations
+            </span>
+            {recommendations.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const toAdd = skillsTable.filter((s) => recommendations.some((r) => r.skillId === s.id));
+                  for (const sk of toAdd) addSkillToSection(sk);
+                  setRecommendations([]);
+                }}
+                style={{
+                  background: "rgba(139, 71, 199, 0.15)",
+                  border: "1px solid var(--dt-purple-soft)",
+                  color: "var(--dt-purple-soft)",
+                  borderRadius: 4,
+                  padding: "2px 10px",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Add all
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => { setRecommendations([]); setRecommendError(null); }}
+              style={{ marginLeft: "auto", background: "transparent", border: "none", color: "var(--fg-3)", cursor: "pointer", fontSize: 12 }}
+            >
+              ✕ Dismiss
+            </button>
+          </div>
+          {recommendError && (
+            <div style={{ fontSize: 12, color: "var(--danger)" }}>{recommendError}</div>
+          )}
+          {recommendations.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {recommendations.map((rec, i) => {
+                const skill = skillsTable.find((s) => s.id === rec.skillId);
+                return (
+                  <div
+                    key={rec.skillId}
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: 10,
+                      padding: "6px 0",
+                      borderTop: i === 0 ? "none" : "1px solid var(--border-soft)",
+                    }}
+                  >
+                    <span
+                      style={{
+                        background: "var(--dt-purple-soft)",
+                        color: "#0B0F1A",
+                        borderRadius: 3,
+                        padding: "1px 6px",
+                        fontSize: 10,
+                        fontWeight: 700,
+                        minWidth: 20,
+                        textAlign: "center",
+                        flexShrink: 0,
+                        marginTop: 2,
+                        fontFamily: "IBM Plex Mono, ui-monospace, monospace",
+                      }}
                     >
-                      <option value="all" style={optStyle}>All sources</option>
-                      {tableSources.map((s) => <option key={s} value={s} style={optStyle}>{s}</option>)}
-                    </select>
-                    <select
-                      value={tableFilterCategory}
-                      onChange={(e) => { setTableFilterCategory(e.target.value); setTablePage(0); }}
-                      style={inputStyle}
-                    >
-                      <option value="all" style={optStyle}>All categories</option>
-                      {tableCategories.map((c) => <option key={c} value={c} style={optStyle}>{c}</option>)}
-                    </select>
-                    {tablePlatforms.length > 0 && (
-                      <select
-                        value={tableFilterPlatform}
-                        onChange={(e) => { setTableFilterPlatform(e.target.value); setTablePage(0); }}
-                        style={inputStyle}
-                      >
-                        <option value="all" style={optStyle}>All platforms</option>
-                        {tablePlatforms.map((p) => <option key={p} value={p} style={optStyle}>{p}</option>)}
-                      </select>
-                    )}
-                    <input
-                      value={tableSearch}
-                      onChange={(e) => { setTableSearch(e.target.value); setTablePage(0); }}
-                      placeholder="Search skills…"
-                      style={{ ...inputStyle, minWidth: 160 }}
-                    />
-                    {(tableFilterSource !== "all" || tableFilterCategory !== "all" || tableFilterPlatform !== "all" || tableSearch) && (
+                      {i + 1}
+                    </span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <Link to={`/skills/${rec.skillId}`} style={{ color: "var(--dt-blue-soft)", textDecoration: "none", fontWeight: 600, fontSize: 12 }}>
+                        {rec.skillName}
+                      </Link>
+                      <div style={{ color: "var(--fg-3)", fontSize: 11, marginTop: 2 }}>{rec.reason}</div>
+                    </div>
+                    {skill && (
                       <button
-                        onClick={() => { setTableFilterSource("all"); setTableFilterCategory("all"); setTableFilterPlatform("all"); setTableSearch(""); setTablePage(0); }}
-                        style={{ background: "none", border: "none", color: "var(--dt-color-text-secondary)", fontSize: 11, cursor: "pointer" }}
-                      >
-                        ✕ Clear
-                      </button>
-                    )}
-                    <Text color="secondary" style={{ fontSize: 11, marginLeft: "auto" }}>
-                      {sortedSkills.length} skill{sortedSkills.length !== 1 ? "s" : ""}
-                    </Text>
-                  </Flex>
-
-                  {selectedSkillIds.size > 0 && (
-                    <Flex gap={8} alignItems="center" style={{ marginBottom: 8 }}>
-                      <button
-                        onClick={addSelectedSkills}
+                        type="button"
+                        onClick={() => {
+                          addSkillToSection(skill);
+                          setRecommendations((prev) => prev.filter((r) => r.skillId !== rec.skillId));
+                        }}
                         style={{
-                          background: "#1496FF22",
-                          border: "1px solid #1496FF",
-                          color: "#1496FF",
+                          background: "rgba(20, 150, 255, 0.12)",
+                          border: "1px solid var(--dt-blue)",
+                          color: "var(--dt-blue)",
                           borderRadius: 4,
-                          padding: "4px 12px",
-                          fontSize: 12,
+                          padding: "2px 8px",
+                          fontSize: 11,
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
                       >
-                        + Add Selected ({selectedSkillIds.size})
+                        + Add
                       </button>
-                      <button
-                        onClick={() => setSelectedSkillIds(new Set())}
-                        style={{ background: "none", border: "none", color: "var(--dt-color-text-secondary)", cursor: "pointer", fontSize: 12 }}
-                      >
-                        Clear
-                      </button>
-                    </Flex>
-                  )}
-                  <div style={{ overflowX: "auto" }}>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-                      <thead>
-                        <tr style={{ background: "var(--dt-color-background-base-default)" }}>
-                          <th style={{ padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", width: 32 }}>
-                            <input
-                              type="checkbox"
-                              checked={allSelected}
-                              onChange={() => toggleSelectAll(allIds)}
-                              style={{ cursor: "pointer" }}
-                              title={allSelected ? "Deselect all" : "Select all"}
-                            />
-                          </th>
-                          <th style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10 }}>Name</th>
-                          <th
-                            style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10, cursor: "pointer", userSelect: "none", whiteSpace: "nowrap" }}
-                            onClick={() => setTableSort((s) => s === "none" ? "asc" : s === "asc" ? "desc" : "none")}
-                            title="Click to sort by category"
-                          >
-                            Category {tableSort === "asc" ? "▲" : tableSort === "desc" ? "▼" : "↕"}
-                          </th>
-                          <th style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10 }}>Source</th>
-                          <th style={{ textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500, letterSpacing: 0.5, textTransform: "uppercase", fontSize: 10, width: "100%" }}>Context Triggers</th>
-                          <th style={{ padding: "6px 10px", borderBottom: "1px solid var(--dt-color-border-default)" }} />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {pageSkills.map((skill) => {
-                          const srcColor = colorFor(skill.source);
-                          const wasAdded = addedSkillId === skill.id;
-                          const isSelected = selectedSkillIds.has(skill.id);
-                          const isPinned = skill.pinned;
-                          return (
-                            <tr
-                              key={skill.id}
-                              style={{
-                                borderBottom: "1px solid var(--dt-color-border-default)",
-                                background: isSelected ? "rgba(20,150,255,0.06)" : undefined,
-                              }}
-                            >
-                              <td style={{ padding: "6px 10px" }}>
-                                <input
-                                  type="checkbox"
-                                  checked={isSelected}
-                                  onChange={() => toggleSelectSkill(skill.id)}
-                                  style={{ cursor: "pointer" }}
-                                />
-                              </td>
-                              <td style={{ padding: "6px 10px", fontWeight: 600, whiteSpace: "nowrap" }}>
-                                {isPinned && (
-                                  <span title="Mandatory skill" style={{ color: "#D63C3C", marginRight: 4, fontSize: 12 }}>!</span>
-                                )}
-                                <Link to={`/skills/${skill.id}`} style={{ color: "#1496FF", textDecoration: "none" }}>
-                                  {skill.name}
-                                </Link>
-                              </td>
-                              <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)" }}>{skill.category ?? "General"}</td>
-                              <td style={{ padding: "4px 10px" }}>
-                                <span style={{
-                                  display: "inline-block",
-                                  background: `${srcColor}22`,
-                                  border: `1px solid ${srcColor}55`,
-                                  color: srcColor,
-                                  borderRadius: 4,
-                                  padding: "2px 8px",
-                                  fontSize: 11,
-                                  fontWeight: 600,
-                                }}>
-                                  {skill.source}
-                                </span>
-                              </td>
-                              <td style={{ padding: "6px 10px", color: "var(--dt-color-text-secondary)", fontSize: 11 }}>
-                                {(skill.context_triggers?.length ?? 0) > 0
-                                  ? skill.context_triggers!.join("; ")
-                                  : <span style={{ opacity: 0.4 }}>—</span>}
-                              </td>
-                              <td style={{ padding: "4px 10px", whiteSpace: "nowrap" }}>
-                                <button
-                                  onClick={() => addSkillToSection(skill)}
-                                  title="Add to Tasks section"
-                                  style={{
-                                    background: wasAdded ? "#73BE2822" : "var(--dt-color-background-base-default)",
-                                    border: `1px solid ${wasAdded ? "#73BE28" : "var(--dt-color-border-default)"}`,
-                                    color: wasAdded ? "#73BE28" : "var(--dt-color-text-secondary)",
-                                    borderRadius: 4,
-                                    padding: "2px 8px",
-                                    fontSize: 11,
-                                    cursor: "pointer",
-                                    transition: "all 200ms",
-                                  }}
-                                >
-                                  {wasAdded ? "✓ Added" : "+ Add"}
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                    )}
                   </div>
-                  {/* Pagination */}
-                  {totalPages > 1 && (
-                    <Flex gap={8} alignItems="center" justifyContent="flex-end" style={{ marginTop: 8 }}>
-                      <button
-                        onClick={() => setTablePage((p) => Math.max(0, p - 1))}
-                        disabled={safePage === 0}
-                        style={{
-                          background: "none",
-                          border: "1px solid var(--dt-color-border-default)",
-                          borderRadius: 4,
-                          color: safePage === 0 ? "var(--dt-color-text-secondary)" : "var(--dt-color-text-primary)",
-                          padding: "3px 10px",
-                          cursor: safePage === 0 ? "default" : "pointer",
-                          opacity: safePage === 0 ? 0.4 : 1,
-                          fontSize: 12,
-                        }}
-                      >
-                        ◀ Prev
-                      </button>
-                      <Text color="secondary" style={{ fontSize: 11, whiteSpace: "nowrap" }}>
-                        Page {safePage + 1} of {totalPages}
-                      </Text>
-                      <button
-                        onClick={() => setTablePage((p) => Math.min(totalPages - 1, p + 1))}
-                        disabled={safePage === totalPages - 1}
-                        style={{
-                          background: "none",
-                          border: "1px solid var(--dt-color-border-default)",
-                          borderRadius: 4,
-                          color: safePage === totalPages - 1 ? "var(--dt-color-text-secondary)" : "var(--dt-color-text-primary)",
-                          padding: "3px 10px",
-                          cursor: safePage === totalPages - 1 ? "default" : "pointer",
-                          opacity: safePage === totalPages - 1 ? 0.4 : 1,
-                          fontSize: 12,
-                        }}
-                      >
-                        Next ▶
-                      </button>
-                    </Flex>
-                  )}
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div style={{ padding: "10px 36px", background: "rgba(229, 72, 77, 0.08)", color: "var(--danger)", fontSize: 12 }}>
+          {error}
+        </div>
+      )}
+
+      {/* ── Body: outline | editor ─────────────────────────────────────────── */}
+      <div style={{ display: "grid", gridTemplateColumns: "260px 1fr", flex: 1, minHeight: 0 }}>
+        <OutlineRail
+          sections={sections}
+          activeId={activeSectionId}
+          draggedId={draggedId}
+          dropTargetId={dropTargetId}
+          dropPosition={dropPosition}
+          onJump={(id) => {
+            setActiveSectionId(id);
+            sectionRefs.current.get(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }}
+          onAddSection={addSection}
+          onDragStart={handleDragStart}
+          onDragEnd={handleDragEnd}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        />
+
+        <div style={{ padding: "24px 36px 48px", display: "flex", flexDirection: "column", gap: 14, overflowY: "auto" }}>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 16, marginBottom: 4 }}>
+            <h2 style={{ fontSize: 18, fontWeight: 600, margin: 0 }}>Sections</h2>
+            <span style={{ fontSize: 12, color: "var(--fg-3)" }}>Drag in the outline to reorder.</span>
+            <div style={{ marginLeft: "auto", display: "flex", gap: 4 }}>
+              <button
+                type="button"
+                onClick={() => setCollapsedMap(Object.fromEntries(sections.map((s) => [s.id, true])))}
+                style={{ padding: "6px 10px", borderRadius: 6, color: "var(--fg-3)", fontSize: 12, cursor: "pointer", background: "transparent", border: "none" }}
+              >
+                Collapse all
+              </button>
+              <button
+                type="button"
+                onClick={() => setCollapsedMap({})}
+                style={{ padding: "6px 10px", borderRadius: 6, color: "var(--fg-3)", fontSize: 12, cursor: "pointer", background: "transparent", border: "none" }}
+              >
+                Expand all
+              </button>
+            </div>
+          </div>
+
+          {sections.map((section, index) => (
+            <SectionCard
+              key={section.id}
+              section={section}
+              index={index}
+              active={activeSectionId === section.id}
+              collapsed={!!collapsedMap[section.id]}
+              persisted={persistFlagged.has(section.id)}
+              isDragging={draggedId === section.id}
+              dropIndicator={dropTargetId === section.id ? dropPosition : null}
+              onChange={updateSection}
+              onJumpHere={() => setActiveSectionId(section.id)}
+              onToggleCollapsed={() => toggleCollapsed(section.id)}
+              onInsertAbove={() => insertSectionAt(index)}
+              onInsertBelow={() => insertSectionAt(index + 1)}
+              onDuplicate={() => duplicateSection(section.id)}
+              onTogglePersist={() => togglePersist(section)}
+              onRemove={() => removeSection(section.id)}
+              onDragStart={handleDragStart(section.id)}
+              onDragEnd={handleDragEnd}
+              onDragOver={handleDragOver(section.id)}
+              onDragLeave={handleDragLeave(section.id)}
+              onDrop={handleDrop(section.id)}
+              sectionRef={setSectionRef(section.id)}
+            />
+          ))}
+        </div>
+      </div>
+
+      {/* ── History slide-over ─────────────────────────────────────────────── */}
+      <SlideOver open={historyOpen} onClose={() => setHistoryOpen(false)} title={`Prompt History (${history.length})`}>
+        {loadingHistory ? (
+          <ProgressBar aria-label="Loading history…" />
+        ) : history.length === 0 ? (
+          <div style={{ color: "var(--fg-3)", fontSize: 13 }}>No saved prompts yet.</div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {history.map((entry) => (
+              <div
+                key={entry.id}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                  padding: 12,
+                  background: "var(--bg)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 8,
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 600 }}>{entry.name}</div>
+                <div style={{ fontSize: 11, color: "var(--fg-3)", fontFamily: "IBM Plex Mono, ui-monospace, monospace" }}>
+                  {new Date(entry.createdAt).toLocaleString()} · {entry.sections.length} section{entry.sections.length !== 1 ? "s" : ""}
                 </div>
-              );
-            })()}
+                <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                  <button type="button" onClick={() => loadFromHistory(entry)} style={{ ...btnGhost, padding: "5px 10px", fontSize: 11 }}>
+                    Load
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteFromHistory(entry.id)}
+                    style={{ ...btnGhost, padding: "5px 10px", fontSize: 11, color: "var(--danger)", borderColor: "rgba(229,72,77,0.4)" }}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         )}
+      </SlideOver>
 
-        {/* AI Recommendations panel */}
-        {(recommendations.length > 0 || recommendError || recommendLoading) && (
-          <div style={{
-            marginTop: 8,
-            borderTop: "1px solid var(--dt-color-border-default)",
-            paddingTop: 12,
-          }}>
-            <Flex gap={8} alignItems="center" style={{ marginBottom: 8 }}>
-              <span style={{ color: "#9C67D7", fontSize: 12, fontWeight: 700, letterSpacing: 0.5, textTransform: "uppercase" }}>
-                AI Recommendations
-              </span>
-              {recommendations.length > 0 && (
+      {/* ── Skills slide-over ──────────────────────────────────────────────── */}
+      <SlideOver open={skillsOpen} onClose={() => setSkillsOpen(false)} title="Skills reference" width={620}>
+        {skillsLoading ? (
+          <ProgressBar aria-label="Loading skills…" />
+        ) : skillsTable.length === 0 ? (
+          <div style={{ color: "var(--fg-3)", fontSize: 13 }}>No skills uploaded yet.</div>
+        ) : (() => {
+          const sources = Array.from(new Set(skillsTable.map((s) => s.source))).sort();
+          const categories = Array.from(new Set(skillsTable.map((s) => s.category ?? "General"))).sort();
+          const filtered = skillsTable.filter((s) => {
+            if (tableFilterSource !== "all" && s.source !== tableFilterSource) return false;
+            if (tableFilterCategory !== "all" && (s.category ?? "General") !== tableFilterCategory) return false;
+            if (tableSearch) {
+              const needle = tableSearch.toLowerCase();
+              const hay = `${s.name} ${s.description} ${(s.context_triggers ?? []).join(" ")} ${s.category ?? ""}`.toLowerCase();
+              if (!hay.includes(needle)) return false;
+            }
+            return true;
+          });
+          const inputStyle: React.CSSProperties = {
+            background: "var(--bg)",
+            border: "1px solid var(--border)",
+            borderRadius: 6,
+            color: "var(--fg)",
+            padding: "5px 9px",
+            fontSize: 12,
+            height: 30,
+            colorScheme: "dark",
+          };
+          const optStyle: React.CSSProperties = { background: "#0c1220", color: "#fff" };
+          return (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <select value={tableFilterSource} onChange={(e) => setTableFilterSource(e.target.value)} style={inputStyle}>
+                  <option value="all" style={optStyle}>All sources</option>
+                  {sources.map((s) => <option key={s} value={s} style={optStyle}>{s}</option>)}
+                </select>
+                <select value={tableFilterCategory} onChange={(e) => setTableFilterCategory(e.target.value)} style={inputStyle}>
+                  <option value="all" style={optStyle}>All categories</option>
+                  {categories.map((c) => <option key={c} value={c} style={optStyle}>{c}</option>)}
+                </select>
+                <div style={{ ...inputStyle, display: "inline-flex", alignItems: "center", gap: 6, flex: 1, minWidth: 140 }}>
+                  <span style={{ color: "var(--fg-3)", display: "flex" }}>{IcSearch}</span>
+                  <input
+                    value={tableSearch}
+                    onChange={(e) => setTableSearch(e.target.value)}
+                    placeholder="Search skills…"
+                    style={{ background: "transparent", border: "none", outline: "none", color: "var(--fg)", fontSize: 12, flex: 1 }}
+                  />
+                </div>
+              </div>
+
+              {selectedSkillIds.size > 0 && (
                 <button
-                  onClick={() => {
-                    const toAdd = skillsTable.filter((s) => recommendations.some((r) => r.skillId === s.id));
-                    for (const skill of toAdd) addSkillToSection(skill);
-                    setRecommendations([]);
-                  }}
+                  type="button"
+                  onClick={addSelectedSkills}
                   style={{
-                    background: "#9C67D722",
-                    border: "1px solid #9C67D7",
-                    color: "#9C67D7",
-                    borderRadius: 4,
-                    padding: "2px 10px",
-                    fontSize: 11,
+                    alignSelf: "flex-start",
+                    background: "rgba(20, 150, 255, 0.12)",
+                    border: "1px solid var(--dt-blue)",
+                    color: "var(--dt-blue)",
+                    borderRadius: 6,
+                    padding: "5px 12px",
+                    fontSize: 12,
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
                 >
-                  Add All
+                  + Add selected ({selectedSkillIds.size})
                 </button>
               )}
-              <button
-                onClick={() => { setRecommendations([]); setRecommendError(null); }}
-                style={{ background: "none", border: "none", color: "var(--dt-color-text-secondary)", cursor: "pointer", fontSize: 12, marginLeft: "auto" }}
-              >
-                ✕ Dismiss
-              </button>
-            </Flex>
-            {recommendLoading && <ProgressBar aria-label="Getting recommendations…" />}
-            {recommendError && (
-              <Text style={{ fontSize: 12, color: "#FF8080" }}>{recommendError}</Text>
-            )}
-            {recommendations.map((rec, i) => {
-              const skill = skillsTable.find((s) => s.id === rec.skillId);
-              return (
-                <div key={rec.skillId} style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  gap: 10,
-                  padding: "8px 0",
-                  borderBottom: i < recommendations.length - 1 ? "1px solid var(--dt-color-border-default)" : undefined,
-                }}>
-                  <span style={{
-                    background: "#9C67D7",
-                    color: "#fff",
-                    borderRadius: 3,
-                    padding: "1px 6px",
-                    fontSize: 10,
-                    fontWeight: 700,
-                    minWidth: 20,
-                    textAlign: "center",
-                    flexShrink: 0,
-                    marginTop: 2,
-                  }}>
-                    {i + 1}
-                  </span>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <Link to={`/skills/${rec.skillId}`} style={{ color: "#1496FF", textDecoration: "none", fontWeight: 600, fontSize: 12 }}>
-                      {rec.skillName}
-                    </Link>
-                    <div style={{ color: "var(--dt-color-text-secondary)", fontSize: 11, marginTop: 2 }}>
-                      {rec.reason}
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {filtered.map((s) => (
+                  <label
+                    key={s.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: 10,
+                      padding: 10,
+                      background: "var(--bg)",
+                      border: "1px solid var(--border)",
+                      borderRadius: 8,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selectedSkillIds.has(s.id)}
+                      onChange={() => toggleSelectSkill(s.id)}
+                      style={{ accentColor: "var(--dt-blue)", marginTop: 3 }}
+                    />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <Link to={`/skills/${s.id}`} style={{ color: "var(--dt-blue-soft)", textDecoration: "none", fontWeight: 600, fontSize: 13 }}>
+                        {s.name}
+                      </Link>
+                      <div style={{ fontSize: 11, color: "var(--fg-3)", marginTop: 2 }}>{s.category ?? "General"} · {s.source}</div>
+                      {(s.context_triggers?.length ?? 0) > 0 && (
+                        <div style={{ fontSize: 11, color: "var(--fg-2)", marginTop: 4, lineHeight: 1.45 }}>
+                          {(s.context_triggers ?? []).slice(0, 4).join(" · ")}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                  {skill && (
                     <button
-                      onClick={() => {
-                        addSkillToSection(skill);
-                        setRecommendations((prev) => prev.filter((r) => r.skillId !== rec.skillId));
-                      }}
-                      style={{
-                        background: "#1496FF22",
-                        border: "1px solid #1496FF",
-                        color: "#1496FF",
-                        borderRadius: 4,
-                        padding: "2px 8px",
-                        fontSize: 11,
-                        cursor: "pointer",
-                        flexShrink: 0,
-                      }}
+                      type="button"
+                      onClick={(e) => { e.preventDefault(); addSkillToSection(s); }}
+                      style={{ ...btnGhost, padding: "4px 9px", fontSize: 11 }}
                     >
                       + Add
                     </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {saving && <ProgressBar aria-label="Saving…" />}
-        {error && <Text color="critical" style={{ fontSize: 13 }}>{error}</Text>}
-      </Panel>
-
-      <Section
-        title="Sections"
-        right={
-          <Flex gap={6} alignItems="center">
-            <Text color="secondary" style={{ fontSize: 11 }}>
-              Drag a header bar to reorder.
-            </Text>
-            <Button
-              variant="default"
-              style={BTN_BORDER}
-              onClick={() =>
-                setCollapsedMap(
-                  Object.fromEntries(sections.map((s) => [s.id, true]))
-                )
-              }
-            >
-              Collapse all
-            </Button>
-            <Button variant="default" style={BTN_BORDER} onClick={() => setCollapsedMap({})}>
-              Expand all
-            </Button>
-            <Button variant="default" style={BTN_BORDER} onClick={addSection}>
-              + Add Section
-            </Button>
-          </Flex>
-        }
-      />
-      <Flex flexDirection="column" gap={12}>
-        {sections.map((section, index) => (
-          <SectionEditor
-            key={section.id}
-            section={section}
-            collapsed={!!collapsedMap[section.id]}
-            isDragging={draggedId === section.id}
-            dropIndicator={
-              dropTargetId === section.id ? dropPosition : null
-            }
-            onChange={updateSection}
-            onRemove={() => removeSection(section.id)}
-            onToggleCollapsed={() => toggleCollapsed(section.id)}
-            onInsertAbove={() => insertSectionAt(index)}
-            onInsertBelow={() => insertSectionAt(index + 1)}
-            onPersist={() => persistSection(section)}
-            onDragStart={handleDragStart(section.id)}
-            onDragEnd={handleDragEnd}
-            onDragOver={handleDragOver(section.id)}
-            onDragLeave={handleDragLeave(section.id)}
-            onDrop={handleDrop(section.id)}
-          />
-        ))}
-      </Flex>
-
-      {previewMd.trim() && (
-        <>
-          <Section title="Preview" />
-          <Panel title="CLAUDE.md preview" accentColor="#73BE28">
-            <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
-              <Button
-                variant="default"
-                style={BTN_BORDER}
-                onClick={() => setPreviewMode((m) => m === "rendered" ? "raw" : "rendered")}
-              >
-                {previewMode === "rendered" ? "Raw" : "Rendered"}
-              </Button>
-            </div>
-            {previewMode === "rendered" ? (
-              <div
-                style={{
-                  background: "var(--dt-color-background-base-default)",
-                  border: "1px solid var(--dt-color-border-default)",
-                  borderRadius: 4,
-                  padding: 12,
-                  maxHeight: 400,
-                  overflow: "auto",
-                }}
-              >
-                <Markdown>{previewMd}</Markdown>
+                  </label>
+                ))}
               </div>
-            ) : (
-              <pre
-                style={{
-                  fontFamily: "monospace",
-                  fontSize: 12,
-                  color: "var(--dt-color-text-primary)",
-                  whiteSpace: "pre-wrap",
-                  margin: 0,
-                  background: "var(--dt-color-background-base-default)",
-                  border: "1px solid var(--dt-color-border-default)",
-                  borderRadius: 4,
-                  padding: 12,
-                  maxHeight: 400,
-                  overflow: "auto",
-                }}
-              >
-                {previewMd}
-              </pre>
-            )}
-          </Panel>
-        </>
-      )}
-    </Flex>
+            </div>
+          );
+        })()}
+      </SlideOver>
+
+      {/* ── Preview slide-over ─────────────────────────────────────────────── */}
+      <SlideOver open={previewOpen} onClose={() => setPreviewOpen(false)} title="CLAUDE.md preview" width={680}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              type="button"
+              onClick={() => setPreviewMode("rendered")}
+              style={{
+                ...btnGhost,
+                background: previewMode === "rendered" ? "var(--hover)" : "transparent",
+                color: previewMode === "rendered" ? "var(--fg)" : "var(--fg-3)",
+                padding: "5px 10px",
+                fontSize: 11,
+              }}
+            >
+              Rendered
+            </button>
+            <button
+              type="button"
+              onClick={() => setPreviewMode("raw")}
+              style={{
+                ...btnGhost,
+                background: previewMode === "raw" ? "var(--hover)" : "transparent",
+                color: previewMode === "raw" ? "var(--fg)" : "var(--fg-3)",
+                padding: "5px 10px",
+                fontSize: 11,
+              }}
+            >
+              Raw
+            </button>
+          </div>
+          {previewMode === "rendered" ? (
+            <div style={{ background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 8, padding: 16, color: "var(--fg)" }}>
+              <Markdown>{previewMd}</Markdown>
+            </div>
+          ) : (
+            <pre
+              style={{
+                fontFamily: "IBM Plex Mono, ui-monospace, monospace",
+                fontSize: 12,
+                color: "var(--fg)",
+                whiteSpace: "pre-wrap",
+                margin: 0,
+                background: "var(--bg)",
+                border: "1px solid var(--border)",
+                borderRadius: 8,
+                padding: 16,
+              }}
+            >
+              {previewMd}
+            </pre>
+          )}
+        </div>
+      </SlideOver>
+    </div>
   );
 };

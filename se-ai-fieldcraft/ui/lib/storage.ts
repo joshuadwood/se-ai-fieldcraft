@@ -140,6 +140,7 @@ const DOC_TYPE_BLOB = "se-ai-fieldcraft";
 const DOC_TYPE_SKILL = "se-ai-fieldcraft-skill";
 const DOC_NAME_SKILLS_LEGACY = "skills";
 const DOC_NAME_PROMPTS = "prompts";
+const DOC_NAME_PROMPT_DRAFT = "prompt-draft";
 const DOC_NAME_SETTINGS = "settings";
 const DOC_NAME_GRAPH_EDGES = "graph-edges";
 const DOC_NAME_GRAPH_CLUSTERS = "graph-clusters";
@@ -539,6 +540,32 @@ export async function setPromptsVisibility(isPublic: boolean): Promise<void> {
     optimisticLockingVersion: doc.version,
     body: { isPrivate: !isPublic },
   });
+}
+
+// ── Working-copy autosave (separate doc from the history list) ─────────────────
+export interface PromptDraft {
+  name: string;
+  sections: Section[];
+  persistFlagged?: string[];
+  updatedAt: string;
+}
+
+export async function loadPromptDraft(): Promise<PromptDraft | null> {
+  try {
+    const draft = await readBlob<PromptDraft | null>(DOC_NAME_PROMPT_DRAFT, null);
+    return draft && typeof draft === "object" ? draft : null;
+  } catch (e) {
+    console.error("[storage] loadPromptDraft:", e);
+    return null;
+  }
+}
+
+export async function savePromptDraft(draft: PromptDraft): Promise<void> {
+  return writeBlob(DOC_NAME_PROMPT_DRAFT, draft);
+}
+
+export async function clearPromptDraft(): Promise<void> {
+  return writeBlob(DOC_NAME_PROMPT_DRAFT, null);
 }
 
 // ── Settings (singleton blob) ─────────────────────────────────────────────────
