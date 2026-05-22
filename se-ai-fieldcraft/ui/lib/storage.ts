@@ -61,6 +61,9 @@ export interface PromptEntry {
   name: string;
   sections: Section[];
   createdAt: string;
+  skill_ids?: string[];
+  section_placements?: Record<string, string>;
+  persist_flagged?: string[];
 }
 
 export interface AppSettings {
@@ -74,6 +77,11 @@ export interface AppSettings {
   anthropicModel?: string;
   autoRecommend?: boolean;
   documentVisibility?: "public" | "private";
+  pmiThreshold?: number;
+  graphDepth?: number;
+  autoRecomputeEvery?: number;
+  showIsolatedNodes?: boolean;
+  promptsSinceLastRecompute?: number;
 }
 
 export const PROTECTED_SOURCES = ["Claude Code", "Claude Chat", "Claude Cowork"] as const;
@@ -120,6 +128,11 @@ export function normalizeSettings(settings: Partial<AppSettings> | null | undefi
     anthropicModel: typeof settings.anthropicModel === "string" ? settings.anthropicModel : undefined,
     autoRecommend: typeof settings.autoRecommend === "boolean" ? settings.autoRecommend : false,
     documentVisibility: settings.documentVisibility === "public" ? "public" : "private",
+    pmiThreshold: typeof settings.pmiThreshold === "number" ? settings.pmiThreshold : 0.4,
+    graphDepth: typeof settings.graphDepth === "number" ? settings.graphDepth : 2,
+    autoRecomputeEvery: typeof settings.autoRecomputeEvery === "number" ? settings.autoRecomputeEvery : 5,
+    showIsolatedNodes: typeof settings.showIsolatedNodes === "boolean" ? settings.showIsolatedNodes : true,
+    promptsSinceLastRecompute: typeof settings.promptsSinceLastRecompute === "number" ? settings.promptsSinceLastRecompute : 0,
   };
 }
 
@@ -128,6 +141,9 @@ const DOC_TYPE_SKILL = "se-ai-fieldcraft-skill";
 const DOC_NAME_SKILLS_LEGACY = "skills";
 const DOC_NAME_PROMPTS = "prompts";
 const DOC_NAME_SETTINGS = "settings";
+const DOC_NAME_GRAPH_EDGES = "graph-edges";
+const DOC_NAME_GRAPH_CLUSTERS = "graph-clusters";
+const DOC_NAME_COOCCURRENCE = "cooccurrence-matrix";
 
 function escapeFilterValue(value: string): string {
   return value.replace(/'/g, "''");
@@ -585,4 +601,65 @@ export async function recordDownloads(skillIds: string[]): Promise<void> {
   const ts = new Date().toISOString();
   for (const skillId of skillIds) events.push({ skillId, timestamp: ts });
   await writeBlob(DOC_NAME_DOWNLOADS, events);
+}
+
+// ── Graph data (singleton blobs) ──────────────────────────────────────────────
+export interface StoredGraphEdge {
+  source_id: string;
+  target_id: string;
+  relationship_type: string;
+  pmi_score: number;
+  co_occurrence_count: number;
+  derived_by: "behavioral" | "declared";
+  confidence: "high" | "medium" | "low";
+}
+
+export interface StoredCluster {
+  cluster_id: string;
+  cluster_name: string;
+  custom_name?: string;
+  skill_ids: string[];
+  avg_pmi: number;
+  computed_at: string;
+}
+
+export interface CooccurrenceMatrix {
+  matrix: Record<string, Record<string, number>>;
+  skill_frequency: Record<string, number>;
+  total_prompts: number;
+  computed_at: string;
+}
+
+export async function loadGraphEdges(): Promise<StoredGraphEdge[]> {
+  try { return await readBlob<StoredGraphEdge[]>(DOC_NAME_GRAPH_EDGES, []); }
+  catch { return []; }
+}
+export async function saveGraphEdges(edges: StoredGraphEdge[]): Promise<void> {
+  return writeBlob(DOC_NAME_GRAPH_EDGES, edges);
+}
+
+export async function loadGraphClusters(): Promise<StoredCluster[]> {
+  try { return await readBlob<StoredCluster[]>(DOC_NAME_GRAPH_CLUSTERS, []); }
+  catch { return []; }
+}
+export async function saveGraphClusters(clusters: StoredCluster[]): Promise<void> {
+  return writeBlob(DOC_NAME_GRAPH_CLUSTERS, clusters);
+}
+
+export async function loadCooccurrenceMatrix(): Promise<CooccurrenceMatrix | null> {
+  try {
+    const data = await readBlob<CooccurrenceMatrix | null>(DOC_NAME_COOCCURRENCE, null);
+    return data;
+  } catch { return null; }
+}
+export async function saveCooccurrenceMatrix(data: CooccurrenceMatrix): Promise<void> {
+  return writeBlob(DOC_NAME_COOCCURRENCE, data);
+}
+
+export async function renameCluster(clusterId: string, name: string): Promise<void> {
+  const clusters = await loadGraphClusters();
+  const updated = clusters.map((c) =>
+    c.cluster_id === clusterId ? { ...c, custom_name: name } : c
+  );
+  await saveGraphClusters(updated);
 }

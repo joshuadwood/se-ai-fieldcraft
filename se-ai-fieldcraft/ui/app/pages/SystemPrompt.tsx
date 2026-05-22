@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Button } from "@dynatrace/strato-components/buttons";
 import { Flex } from "@dynatrace/strato-components/layouts";
 import { Text } from "@dynatrace/strato-components/typography";
@@ -25,6 +25,7 @@ import {
   type SkillRecommendation,
   type EnrichConfig,
 } from "../../lib/anthropicEnrich";
+import { extractSkillIdsFromSections } from "../../lib/graphCompute";
 import { STARTER_SECTIONS } from "../../lib/starterPrompt";
 import { Section } from "../components/Section";
 import { Panel } from "../components/Panel";
@@ -312,6 +313,7 @@ function SectionEditor({
 }
 
 export const SystemPromptPage = () => {
+  const location = useLocation();
   const [sections, setSections] = useState<PromptSection[]>([
     { id: uid(), name: "Goal", content: "" },
   ]);
@@ -372,6 +374,15 @@ export const SystemPromptPage = () => {
       sessionStorage.setItem(SS_KEY, JSON.stringify({ sections, promptName }));
     } catch {}
   }, [sections, promptName]);
+
+  // Accept pre-selected skill IDs from Topology "Seed Prompt" / "Build from cluster"
+  const topologySeeds = useRef<string[] | null>(null);
+  useEffect(() => {
+    const state = location.state as { preSelectedSkillIds?: string[] } | null;
+    if (state?.preSelectedSkillIds?.length) {
+      topologySeeds.current = state.preSelectedSkillIds;
+    }
+  }, [location.state]);
 
   useEffect(() => {
     loadPrompts()
@@ -635,11 +646,16 @@ export const SystemPromptPage = () => {
   };
 
   const saveToHistory = useCallback(async () => {
+    const { skill_ids, section_placements, persist_flagged } =
+      extractSkillIdsFromSections(sections, skillsTable);
     const entry: PromptEntry = {
       id: uid(),
       name: promptName.trim() || `Prompt ${new Date().toLocaleString()}`,
       sections,
       createdAt: new Date().toISOString(),
+      skill_ids,
+      section_placements,
+      persist_flagged,
     };
     const updated = [entry, ...history].slice(0, 50);
     setSaving(true);
@@ -653,7 +669,7 @@ export const SystemPromptPage = () => {
     } finally {
       setSaving(false);
     }
-  }, [sections, promptName, history]);
+  }, [sections, promptName, history, skillsTable]);
 
   const loadFromHistory = (entry: PromptEntry) => {
     setSections(entry.sections.map((s) => ({ ...s, id: uid() })));
@@ -752,6 +768,13 @@ export const SystemPromptPage = () => {
                 try {
                   const skills = await listSkills();
                   setSkillsTable(skills);
+                  // Apply topology seeds if navigated from Topology page
+                  if (topologySeeds.current) {
+                    const seedIds = new Set(topologySeeds.current);
+                    setSelectedSkillIds(seedIds);
+                    setShowSkillsTable(true);
+                    topologySeeds.current = null;
+                  }
                 } catch (e) {
                   console.error("[SystemPrompt] load skills:", e);
                 } finally {

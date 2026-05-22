@@ -361,7 +361,7 @@ export const SettingsPage = () => {
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>Version</Text>
-                <Text color="secondary">0.19.0</Text>
+                <Text color="secondary">0.20.0</Text>
               </Flex>
               <Flex gap={16}>
                 <Text style={{ fontWeight: 600, minWidth: 140 }}>DT Environment</Text>
@@ -751,6 +751,67 @@ export const SettingsPage = () => {
                 />
               </Flex>
               <Button variant="accent" onClick={addPlatform}>Add</Button>
+            </Flex>
+          </Panel>
+
+          <Section title="Topology" />
+          <Panel
+            title="Graph settings"
+            subtitle="Controls the Topology page behavior: PMI threshold, cluster detection, and auto-recompute cadence."
+            accentColor="#1496FF"
+          >
+            <Flex flexDirection="column" gap={12}>
+              <Flex alignItems="center" gap={16}>
+                <Text style={{ fontSize: 13, fontWeight: 600, minWidth: 200 }}>PMI threshold default</Text>
+                <Flex alignItems="center" gap={8}>
+                  <input
+                    type="range" min={0} max={1} step={0.05}
+                    value={settings.pmiThreshold ?? 0.4}
+                    onChange={(e) => setSettings({ ...settings, pmiThreshold: parseFloat(e.target.value) })}
+                    style={{ width: 120 }}
+                  />
+                  <Text style={{ fontSize: 13, minWidth: 32 }}>{(settings.pmiThreshold ?? 0.4).toFixed(2)}</Text>
+                </Flex>
+              </Flex>
+
+              <Flex alignItems="center" gap={16}>
+                <Text style={{ fontSize: 13, fontWeight: 600, minWidth: 200 }}>Graph traversal depth</Text>
+                <Flex alignItems="center" gap={8}>
+                  <input
+                    type="range" min={1} max={5} step={1}
+                    value={settings.graphDepth ?? 2}
+                    onChange={(e) => setSettings({ ...settings, graphDepth: parseInt(e.target.value) })}
+                    style={{ width: 120 }}
+                  />
+                  <Text style={{ fontSize: 13, minWidth: 32 }}>{settings.graphDepth ?? 2} hops</Text>
+                </Flex>
+              </Flex>
+
+              <Flex alignItems="center" gap={16}>
+                <Text style={{ fontSize: 13, fontWeight: 600, minWidth: 200 }}>Auto-recompute every N saves</Text>
+                <Flex alignItems="center" gap={8}>
+                  <input
+                    type="range" min={1} max={20} step={1}
+                    value={settings.autoRecomputeEvery ?? 5}
+                    onChange={(e) => setSettings({ ...settings, autoRecomputeEvery: parseInt(e.target.value) })}
+                    style={{ width: 120 }}
+                  />
+                  <Text style={{ fontSize: 13, minWidth: 32 }}>{settings.autoRecomputeEvery ?? 5}</Text>
+                </Flex>
+              </Flex>
+
+              <Flex alignItems="center" gap={8}>
+                <input
+                  type="checkbox"
+                  id="showIsolatedNodes"
+                  checked={settings.showIsolatedNodes ?? true}
+                  onChange={(e) => setSettings({ ...settings, showIsolatedNodes: e.target.checked })}
+                  style={{ cursor: "pointer" }}
+                />
+                <label htmlFor="showIsolatedNodes" style={{ fontSize: 13, cursor: "pointer", color: "var(--dt-color-text-primary)" }}>
+                  Show isolated nodes (skills with no edges above threshold)
+                </label>
+              </Flex>
             </Flex>
           </Panel>
 

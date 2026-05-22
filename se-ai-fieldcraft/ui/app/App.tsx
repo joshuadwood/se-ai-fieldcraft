@@ -5,6 +5,7 @@ import { Header } from "./components/Header";
 import { SkillsPage } from "./pages/Skills";
 import { SkillDetailsPage } from "./pages/SkillDetails";
 import { SystemPromptPage } from "./pages/SystemPrompt";
+import { TopologyPage } from "./pages/Topology";
 import { SettingsPage } from "./pages/Settings";
 
 export const App = () => {
@@ -19,6 +20,7 @@ export const App = () => {
           <Route path="/skills" element={<SkillsPage />} />
           <Route path="/skills/:id" element={<SkillDetailsPage />} />
           <Route path="/prompt" element={<SystemPromptPage />} />
+          <Route path="/topology" element={<TopologyPage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Routes>
       </Page.Main>

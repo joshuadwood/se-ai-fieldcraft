@@ -4,10 +4,11 @@ import { Link, useLocation } from "react-router-dom";
 const NAV_ITEMS = [
   { to: "/skills", label: "Skills" },
   { to: "/prompt", label: "System Prompt" },
+  { to: "/topology", label: "Topology" },
   { to: "/settings", label: "Settings" },
 ];
 
-const APP_VERSION = "v0.19.0";
+const APP_VERSION = "v0.20.0";
 
 interface HeaderProps {
   right?: React.ReactNode;

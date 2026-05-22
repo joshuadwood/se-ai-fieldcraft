@@ -1,0 +1,1068 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState, memo } from "react";
+import { useNavigate } from "react-router-dom";
+import ReactFlow, {
+  Background,
+  Controls,
+  Handle,
+  Position,
+  useNodesState,
+  useEdgesState,
+  useReactFlow,
+  MarkerType,
+  ReactFlowProvider,
+  Panel,
+  type Node,
+  type Edge,
+  type NodeProps,
+} from "reactflow";
+import "reactflow/dist/style.css";
+import dagre from "@dagrejs/dagre";
+import { PageTitle } from "../components/PageTitle";
+import {
+  listSkills,
+  loadPrompts,
+  loadSettings,
+  saveSettings,
+  loadGraphEdges,
+  saveGraphEdges,
+  loadGraphClusters,
+  saveGraphClusters,
+  loadCooccurrenceMatrix,
+  saveCooccurrenceMatrix,
+  type Skill,
+  type StoredGraphEdge,
+  type StoredCluster,
+} from "../../lib/storage";
+import {
+  buildCooccurrenceMatrix,
+  computePMI,
+  buildEdgeTable,
+  detectClusters,
+  convexHull,
+  expandHull,
+  type Point,
+} from "../../lib/graphCompute";
+
+const POSITIONS_KEY = "fieldcraft:topology:positions:v1";
+const NODE_W = 200;
+const NODE_H = 72;
+
+// ── Color helpers (same as Skills page) ────────────────────────────────────────
+const KNOWN_SOURCE_COLORS: Record<string, string> = {
+  "Claude Code": "#1496FF",
+  "Claude Chat": "#9C67D7",
+  "Claude Code (Personal)": "#73BE28",
+  "Claude Cowork": "#9C67D7",
+  "Github CoPilot": "#BEDF2A",
+  Other: "#BEDF2A",
+};
+const FALLBACK_COLORS = ["#1496FF", "#9C67D7", "#73BE28", "#BEDF2A"];
+function colorFor(source: string): string {
+  if (KNOWN_SOURCE_COLORS[source]) return KNOWN_SOURCE_COLORS[source];
+  let hash = 0;
+  for (let i = 0; i < source.length; i += 1) hash = (hash * 31 + source.charCodeAt(i)) >>> 0;
+  return FALLBACK_COLORS[hash % FALLBACK_COLORS.length];
+}
+
+const CATEGORY_COLORS: Record<string, string> = {
+  observability: "#1496FF22",
+  automation: "#73BE2822",
+  development: "#9C67D722",
+  security: "#FF620022",
+  analytics: "#BEDF2A22",
+  monitoring: "#1496FF22",
+};
+function categoryBg(cat?: string): string {
+  const key = (cat ?? "").toLowerCase();
+  return CATEGORY_COLORS[key] ?? "#88888815";
+}
+
+// ── Custom node component ──────────────────────────────────────────────────────
+interface SkillNodeData {
+  skill: Skill;
+  avgPmi: number;
+  persistRate: number;
+  dimmed: boolean;
+  selected: boolean;
+}
+
+const SkillNode = memo(({ data }: NodeProps<SkillNodeData>) => {
+  const { skill, avgPmi, persistRate, dimmed, selected } = data;
+  const borderColor = colorFor(skill.source);
+  const glow = persistRate > 0.5;
+  const tokens = skill.token_weight ?? 0;
+
+  return (
+    <div
+      style={{
+        background: categoryBg(skill.category),
+        border: `2px solid ${selected ? "#fff" : borderColor}`,
+        borderRadius: 8,
+        padding: "6px 10px",
+        width: NODE_W,
+        minHeight: NODE_H,
+        opacity: dimmed ? 0.2 : 1,
+        transition: "opacity 120ms, box-shadow 120ms",
+        boxShadow: selected
+          ? `0 0 0 2px ${borderColor}, 0 0 16px ${borderColor}66`
+          : glow
+          ? `0 0 12px ${borderColor}55`
+          : "0 2px 6px rgba(0,0,0,0.3)",
+        cursor: "pointer",
+        boxSizing: "border-box",
+        userSelect: "none",
+      }}
+    >
+      <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
+      <Handle type="source" position={Position.Right} style={{ opacity: 0 }} />
+
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+        <span style={{ fontSize: 11, fontWeight: 700, color: "var(--dt-color-text-primary)", wordBreak: "break-word", flex: 1 }}>
+          {skill.name}
+        </span>
+        <span style={{ fontSize: 9, color: borderColor, fontWeight: 600, marginLeft: 4, whiteSpace: "nowrap" }}>
+          v{skill.version ?? "1.0"}
+        </span>
+      </div>
+
+      <div style={{ display: "flex", gap: 4, marginTop: 3, flexWrap: "wrap" }}>
+        {skill.category && (
+          <span style={{ fontSize: 9, background: `${borderColor}22`, color: borderColor, padding: "1px 4px", borderRadius: 3, fontWeight: 600 }}>
+            {skill.category.toUpperCase()}
+          </span>
+        )}
+        <span style={{ fontSize: 9, background: "rgba(148,103,215,0.15)", color: "#9C67D7", padding: "1px 4px", borderRadius: 3 }}>
+          {skill.source}
+        </span>
+        {skill.pinned && (
+          <span style={{ fontSize: 9, background: "rgba(255,98,0,0.15)", color: "#FF6200", padding: "1px 4px", borderRadius: 3 }}>
+            📌
+          </span>
+        )}
+      </div>
+
+      {tokens > 0 && (
+        <div style={{ marginTop: 4, fontSize: 9, color: "var(--dt-color-text-secondary)" }}>
+          ~{tokens.toLocaleString()} tokens
+        </div>
+      )}
+
+      {avgPmi > 0 && (
+        <div style={{ marginTop: 3, display: "flex", alignItems: "center", gap: 4 }}>
+          <div style={{ height: 3, flex: 1, background: "rgba(255,255,255,0.1)", borderRadius: 2, overflow: "hidden" }}>
+            <div style={{ height: "100%", width: `${Math.round(avgPmi * 100)}%`, background: "#1496FF", borderRadius: 2 }} />
+          </div>
+          <span style={{ fontSize: 8, color: "var(--dt-color-text-secondary)" }}>PMI</span>
+        </div>
+      )}
+    </div>
+  );
+});
+
+// ── Dagre layout ──────────────────────────────────────────────────────────────
+function applyDagreLayout(
+  nodes: Node[],
+  edges: Edge[]
+): Node[] {
+  const g = new dagre.graphlib.Graph();
+  g.setDefaultEdgeLabel(() => ({}));
+  g.setGraph({ rankdir: "LR", ranksep: 80, nodesep: 40 });
+
+  for (const node of nodes) {
+    g.setNode(node.id, { width: NODE_W, height: NODE_H });
+  }
+  for (const edge of edges) {
+    g.setEdge(edge.source, edge.target);
+  }
+  dagre.layout(g);
+
+  return nodes.map((node) => {
+    const pos = g.node(node.id);
+    return { ...node, position: { x: pos.x - NODE_W / 2, y: pos.y - NODE_H / 2 } };
+  });
+}
+
+// ── Cluster hull SVG overlay ──────────────────────────────────────────────────
+function ClusterHulls({
+  clusters,
+  nodes,
+  skills,
+  selectedClusterId,
+  onClusterClick,
+}: {
+  clusters: StoredCluster[];
+  nodes: Node[];
+  skills: Skill[];
+  selectedClusterId: string | null;
+  onClusterClick: (c: StoredCluster) => void;
+}) {
+  const nodeById = useMemo(() => {
+    const m = new Map<string, Node>();
+    for (const n of nodes) m.set(n.id, n);
+    return m;
+  }, [nodes]);
+
+  const skillCatById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const s of skills) m.set(s.id, s.category ?? "");
+    return m;
+  }, [skills]);
+
+  return (
+    <>
+      {clusters.map((cluster) => {
+        const clusterNodes = cluster.skill_ids
+          .map((id) => nodeById.get(id))
+          .filter(Boolean) as Node[];
+        if (clusterNodes.length < 2) return null;
+
+        const points: Point[] = clusterNodes.map((n) => [
+          n.position.x + NODE_W / 2,
+          n.position.y + NODE_H / 2,
+        ]);
+        const hull = expandHull(convexHull(points), 40);
+        if (hull.length < 3) return null;
+
+        const polyPoints = hull.map((p) => p.join(",")).join(" ");
+
+        // Dominant category color
+        const cats = clusterNodes.map((n) => skillCatById.get(n.id) ?? "");
+        const catCount: Record<string, number> = {};
+        for (const c of cats) catCount[c] = (catCount[c] ?? 0) + 1;
+        const domCat = Object.entries(catCount).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+        const hullColorKey = domCat.toLowerCase();
+        const hullFill =
+          CATEGORY_COLORS[hullColorKey]?.replace("22", "18") ?? "rgba(100,100,100,0.08)";
+        const hullStroke =
+          CATEGORY_COLORS[hullColorKey]?.replace("22", "55") ?? "rgba(100,100,100,0.3)";
+
+        const isSelected = selectedClusterId === cluster.cluster_id;
+        const label = cluster.custom_name ?? cluster.cluster_name;
+
+        // Label position: top-left of bounding box
+        const minX = Math.min(...hull.map((p) => p[0]));
+        const minY = Math.min(...hull.map((p) => p[1]));
+
+        return (
+          <g key={cluster.cluster_id} style={{ cursor: "pointer" }} onClick={() => onClusterClick(cluster)}>
+            <polygon
+              points={polyPoints}
+              fill={hullFill}
+              stroke={isSelected ? "#fff" : hullStroke}
+              strokeWidth={isSelected ? 2 : 1}
+              strokeDasharray="4 3"
+            />
+            <text
+              x={minX + 4}
+              y={minY - 6}
+              fontSize={10}
+              fill="var(--dt-color-text-secondary)"
+              fontWeight={600}
+              fontFamily="sans-serif"
+            >
+              {label}
+            </text>
+          </g>
+        );
+      })}
+    </>
+  );
+}
+
+// ── Right drawer ──────────────────────────────────────────────────────────────
+function SkillDrawer({
+  skill,
+  edges,
+  skills,
+  persistCounts,
+  totalPrompts,
+  onClose,
+  onSeedPrompt,
+}: {
+  skill: Skill;
+  edges: StoredGraphEdge[];
+  skills: Skill[];
+  persistCounts: Record<string, number>;
+  totalPrompts: number;
+  onClose: () => void;
+  onSeedPrompt: (ids: string[]) => void;
+}) {
+  const skillById = useMemo(() => {
+    const m = new Map<string, Skill>();
+    for (const s of skills) m.set(s.id, s);
+    return m;
+  }, [skills]);
+
+  const neighbors = useMemo(() => {
+    return edges
+      .filter((e) => (e.source_id === skill.id || e.target_id === skill.id) && e.pmi_score > 0)
+      .map((e) => {
+        const neighborId = e.source_id === skill.id ? e.target_id : e.source_id;
+        return { id: neighborId, name: skillById.get(neighborId)?.name ?? neighborId, pmi: e.pmi_score };
+      })
+      .sort((a, b) => b.pmi - a.pmi)
+      .slice(0, 5);
+  }, [edges, skill.id, skillById]);
+
+  const persistRate = totalPrompts > 0 ? (persistCounts[skill.id] ?? 0) / totalPrompts : 0;
+  const avgPmi = neighbors.length > 0 ? neighbors.reduce((s, n) => s + n.pmi, 0) / neighbors.length : 0;
+
+  return (
+    <div
+      style={{
+        position: "fixed",
+        right: 0,
+        top: 56,
+        bottom: 0,
+        width: 320,
+        background: "var(--dt-color-background-base-default)",
+        borderLeft: "1px solid var(--dt-color-border-default)",
+        overflowY: "auto",
+        zIndex: 10,
+        padding: "16px 16px",
+        display: "flex",
+        flexDirection: "column",
+        gap: 12,
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+        <div>
+          <div style={{ fontSize: 14, fontWeight: 700, color: "var(--dt-color-text-primary)" }}>
+            {skill.name}
+          </div>
+          <div style={{ fontSize: 11, color: "var(--dt-color-text-secondary)", marginTop: 2 }}>
+            {skill.category ?? "—"} · {skill.source}
+          </div>
+        </div>
+        <button
+          onClick={onClose}
+          style={{ background: "none", border: "none", cursor: "pointer", fontSize: 16, color: "var(--dt-color-text-secondary)", padding: 4 }}
+        >
+          ✕
+        </button>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+        {[
+          ["TOKEN WEIGHT", skill.token_weight ? `~${skill.token_weight.toLocaleString()}` : "—"],
+          ["PERSIST RATE", totalPrompts > 0 ? `${Math.round(persistRate * 100)}%` : "—"],
+          ["AVG PMI", avgPmi > 0 ? avgPmi.toFixed(2) : "—"],
+          ["VERSION", `v${skill.version ?? "1.0"}`],
+        ].map(([label, value]) => (
+          <div key={label} style={{ background: "var(--dt-color-background-base-raised)", borderRadius: 6, padding: "8px 10px" }}>
+            <div style={{ fontSize: 9, color: "var(--dt-color-text-secondary)", fontWeight: 700, letterSpacing: 0.5 }}>{label}</div>
+            <div style={{ fontSize: 13, fontWeight: 700, color: "var(--dt-color-text-primary)", marginTop: 2 }}>{value}</div>
+          </div>
+        ))}
+      </div>
+
+      {neighbors.length > 0 && (
+        <div>
+          <div style={{ fontSize: 10, fontWeight: 700, color: "var(--dt-color-text-secondary)", letterSpacing: 0.5, marginBottom: 6 }}>
+            TOP CO-OCCURRING
+          </div>
+          {neighbors.map((n) => (
+            <div key={n.id} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+              <span style={{ fontSize: 11, flex: 1, color: "var(--dt-color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{n.name}</span>
+              <span style={{ fontSize: 10, color: "#1496FF", fontWeight: 700, minWidth: 32, textAlign: "right" }}>{n.pmi.toFixed(2)}</span>
+              <div style={{ width: 40, height: 4, background: "rgba(255,255,255,0.1)", borderRadius: 2 }}>
+                <div style={{ width: `${Math.round(n.pmi * 100)}%`, height: "100%", background: "#1496FF", borderRadius: 2 }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {(skill.context_triggers?.length ?? 0) > 0 && (
+        <div>
+          <div style={{ fontSize: 10, fontWeight: 700, color: "var(--dt-color-text-secondary)", letterSpacing: 0.5, marginBottom: 4 }}>
+            CONTEXT TRIGGERS
+          </div>
+          {skill.context_triggers!.slice(0, 4).map((t, i) => (
+            <div key={i} style={{ fontSize: 11, color: "var(--dt-color-text-secondary)", marginBottom: 2 }}>· {t}</div>
+          ))}
+        </div>
+      )}
+
+      <div style={{ display: "flex", gap: 8, marginTop: "auto", paddingTop: 8 }}>
+        <button
+          onClick={() => onSeedPrompt([skill.id])}
+          style={{
+            flex: 1,
+            background: "#1496FF",
+            color: "#fff",
+            border: "none",
+            borderRadius: 6,
+            padding: "8px 0",
+            cursor: "pointer",
+            fontWeight: 700,
+            fontSize: 12,
+          }}
+        >
+          Seed Prompt
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ClusterDrawer({
+  cluster,
+  skills,
+  onClose,
+  onBuildFromCluster,
+}: {
+  cluster: StoredCluster;
+  skills: Skill[];
+  onClose: () => void;
+  onBuildFromCluster: (ids: string[]) => void;
+}) {
+  const members = skills.filter((s) => cluster.skill_ids.includes(s.id));
+  return (
+    <div
+      style={{
+        position: "fixed",
+        right: 0,
+        top: 56,
+        bottom: 0,
+        width: 320,
+        background: "var(--dt-color-background-base-default)",
+        borderLeft: "1px solid var(--dt-color-border-default)",
+        overflowY: "auto",
+        zIndex: 10,
+        padding: "16px 16px",
+        display: "flex",
+        flexDirection: "column",
+        gap: 12,
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+        <div>
+          <div style={{ fontSize: 14, fontWeight: 700, color: "var(--dt-color-text-primary)" }}>
+            {cluster.custom_name ?? cluster.cluster_name}
+          </div>
+          <div style={{ fontSize: 11, color: "var(--dt-color-text-secondary)", marginTop: 2 }}>
+            {members.length} skills · avg PMI {cluster.avg_pmi.toFixed(2)}
+          </div>
+        </div>
+        <button
+          onClick={onClose}
+          style={{ background: "none", border: "none", cursor: "pointer", fontSize: 16, color: "var(--dt-color-text-secondary)", padding: 4 }}
+        >
+          ✕
+        </button>
+      </div>
+
+      <div>
+        {members.map((s) => (
+          <div key={s.id} style={{ fontSize: 11, color: "var(--dt-color-text-primary)", padding: "3px 0", borderBottom: "1px solid var(--dt-color-border-default)" }}>
+            {s.name}
+          </div>
+        ))}
+      </div>
+
+      <button
+        onClick={() => onBuildFromCluster(cluster.skill_ids)}
+        style={{
+          background: "#9C67D7",
+          color: "#fff",
+          border: "none",
+          borderRadius: 6,
+          padding: "8px 0",
+          cursor: "pointer",
+          fontWeight: 700,
+          fontSize: 12,
+          marginTop: "auto",
+        }}
+      >
+        Build Prompt from Cluster
+      </button>
+    </div>
+  );
+}
+
+// ── Main canvas (needs ReactFlowProvider) ─────────────────────────────────────
+const NODE_TYPES = { skillNode: SkillNode };
+
+function TopologyCanvas({
+  skills,
+  graphEdges,
+  clusters,
+  persistCounts,
+  totalPrompts,
+  pmiThreshold,
+  showIsolated,
+  filterCategory,
+  filterSource,
+  edgeTypeFilter,
+  onSeedPrompt,
+}: {
+  skills: Skill[];
+  graphEdges: StoredGraphEdge[];
+  clusters: StoredCluster[];
+  persistCounts: Record<string, number>;
+  totalPrompts: number;
+  pmiThreshold: number;
+  showIsolated: boolean;
+  filterCategory: string;
+  filterSource: string;
+  edgeTypeFilter: string[];
+  onSeedPrompt: (ids: string[]) => void;
+}) {
+  const { setViewport, fitView } = useReactFlow();
+
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
+  const [selectedCluster, setSelectedCluster] = useState<StoredCluster | null>(null);
+
+  // Determine which node IDs have any edge above threshold
+  const connectedIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const e of graphEdges) {
+      if (
+        e.pmi_score >= pmiThreshold &&
+        edgeTypeFilter.includes(e.relationship_type)
+      ) {
+        s.add(e.source_id);
+        s.add(e.target_id);
+      }
+    }
+    return s;
+  }, [graphEdges, pmiThreshold, edgeTypeFilter]);
+
+  // Filter skills
+  const filteredSkills = useMemo(() => {
+    return skills.filter((s) => {
+      if (filterCategory !== "all" && s.category !== filterCategory) return false;
+      if (filterSource !== "all" && s.source !== filterSource) return false;
+      if (!showIsolated && !connectedIds.has(s.id)) return false;
+      return true;
+    });
+  }, [skills, filterCategory, filterSource, showIsolated, connectedIds]);
+
+  const skillIdSet = useMemo(() => new Set(filteredSkills.map((s) => s.id)), [filteredSkills]);
+
+  // Avg PMI per node
+  const avgPmiById = useMemo(() => {
+    const m: Record<string, number[]> = {};
+    for (const e of graphEdges) {
+      if (!m[e.source_id]) m[e.source_id] = [];
+      if (!m[e.target_id]) m[e.target_id] = [];
+      m[e.source_id].push(e.pmi_score);
+      m[e.target_id].push(e.pmi_score);
+    }
+    const result: Record<string, number> = {};
+    for (const [id, scores] of Object.entries(m)) {
+      result[id] = scores.reduce((a, b) => a + b, 0) / scores.length;
+    }
+    return result;
+  }, [graphEdges]);
+
+  // Hover-adjacent node IDs
+  const adjacentIds = useMemo(() => {
+    if (!hoveredNodeId) return new Set<string>();
+    const s = new Set<string>();
+    for (const e of graphEdges) {
+      if (e.source_id === hoveredNodeId) s.add(e.target_id);
+      if (e.target_id === hoveredNodeId) s.add(e.source_id);
+    }
+    return s;
+  }, [hoveredNodeId, graphEdges]);
+
+  // Build RF nodes
+  const rawNodes: Node<SkillNodeData>[] = useMemo(() => {
+    return filteredSkills.map((skill) => ({
+      id: skill.id,
+      type: "skillNode",
+      position: { x: 0, y: 0 },
+      data: {
+        skill,
+        avgPmi: avgPmiById[skill.id] ?? 0,
+        persistRate: totalPrompts > 0 ? (persistCounts[skill.id] ?? 0) / totalPrompts : 0,
+        dimmed: hoveredNodeId !== null && hoveredNodeId !== skill.id && !adjacentIds.has(skill.id),
+        selected: selectedSkillId === skill.id,
+      },
+    }));
+  }, [filteredSkills, avgPmiById, hoveredNodeId, adjacentIds, selectedSkillId, persistCounts, totalPrompts]);
+
+  // Build RF edges
+  const rawEdges: Edge[] = useMemo(() => {
+    return graphEdges
+      .filter(
+        (e) =>
+          e.pmi_score >= pmiThreshold &&
+          skillIdSet.has(e.source_id) &&
+          skillIdSet.has(e.target_id) &&
+          edgeTypeFilter.includes(e.relationship_type)
+      )
+      .map((e) => {
+        const isHovered =
+          hoveredNodeId === e.source_id || hoveredNodeId === e.target_id;
+        const thickness = Math.max(1, Math.round(e.pmi_score * 4));
+
+        const styleMap: Record<string, React.CSSProperties> = {
+          co_occurs_with: { stroke: "#1496FF", strokeWidth: thickness, opacity: isHovered ? 1 : 0.4 },
+          depends_on: { stroke: "#73BE28", strokeWidth: 2, opacity: isHovered ? 1 : 0.5 },
+          references: { stroke: "#9C67D7", strokeWidth: 1, strokeDasharray: "5 3", opacity: isHovered ? 1 : 0.4 },
+        };
+
+        return {
+          id: `${e.source_id}→${e.target_id}:${e.relationship_type}`,
+          source: e.source_id,
+          target: e.target_id,
+          style: styleMap[e.relationship_type] ?? { stroke: "#888", opacity: 0.3 },
+          markerEnd: e.relationship_type === "depends_on"
+            ? { type: MarkerType.ArrowClosed, color: "#73BE28" }
+            : e.relationship_type === "references"
+            ? { type: MarkerType.Arrow, color: "#9C67D7" }
+            : undefined,
+          animated: e.relationship_type === "co_occurs_with" && isHovered,
+          type: "default",
+          data: e,
+        };
+      });
+  }, [graphEdges, pmiThreshold, skillIdSet, edgeTypeFilter, hoveredNodeId]);
+
+  // Layout: restore from localStorage or compute via dagre
+  const [nodes, setNodes, onNodesChange] = useNodesState<SkillNodeData>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState([]);
+  const layoutDone = useRef(false);
+
+  useEffect(() => {
+    if (rawNodes.length === 0) return;
+
+    const saved = (() => {
+      try {
+        return JSON.parse(localStorage.getItem(POSITIONS_KEY) ?? "{}") as Record<string, { x: number; y: number }>;
+      } catch { return {}; }
+    })();
+
+    const withPositions = rawNodes.map((n) => ({
+      ...n,
+      position: saved[n.id] ?? { x: 0, y: 0 },
+    }));
+
+    const needsLayout = withPositions.some((n) => n.position.x === 0 && n.position.y === 0);
+    if (needsLayout || !layoutDone.current) {
+      const laid = applyDagreLayout(withPositions, rawEdges);
+      setNodes(laid);
+      layoutDone.current = true;
+    } else {
+      setNodes(withPositions);
+    }
+    setEdges(rawEdges);
+  }, [rawNodes.length, rawEdges.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Update node data (hover, selection) without re-layout
+  useEffect(() => {
+    setNodes((prev) =>
+      prev.map((n) => {
+        const skill = filteredSkills.find((s) => s.id === n.id);
+        if (!skill) return n;
+        return {
+          ...n,
+          data: {
+            ...n.data,
+            dimmed: hoveredNodeId !== null && hoveredNodeId !== n.id && !adjacentIds.has(n.id),
+            selected: selectedSkillId === n.id,
+          },
+        };
+      })
+    );
+  }, [hoveredNodeId, selectedSkillId, adjacentIds]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Persist positions on drag stop (debounced)
+  const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleNodeDragStop = useCallback((_: React.MouseEvent, node: Node) => {
+    if (persistTimer.current) clearTimeout(persistTimer.current);
+    persistTimer.current = setTimeout(() => {
+      setNodes((current) => {
+        const positions: Record<string, { x: number; y: number }> = {};
+        for (const n of current) positions[n.id] = n.position;
+        try { localStorage.setItem(POSITIONS_KEY, JSON.stringify(positions)); } catch {}
+        return current;
+      });
+    }, 300);
+  }, [setNodes]);
+
+  const resetLayout = useCallback(() => {
+    try { localStorage.removeItem(POSITIONS_KEY); } catch {}
+    layoutDone.current = false;
+    const laid = applyDagreLayout(nodes, edges);
+    setNodes(laid);
+    setTimeout(() => fitView({ padding: 0.1 }), 50);
+  }, [nodes, edges, setNodes, fitView]);
+
+  const selectedSkill = useMemo(
+    () => skills.find((s) => s.id === selectedSkillId) ?? null,
+    [skills, selectedSkillId]
+  );
+
+  return (
+    <div style={{ position: "relative", width: "100%", height: "100%" }}>
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={NODE_TYPES}
+        onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
+        onNodeMouseEnter={(_, node) => setHoveredNodeId(node.id)}
+        onNodeMouseLeave={() => setHoveredNodeId(null)}
+        onNodeClick={(_, node) => {
+          setSelectedSkillId((prev) => (prev === node.id ? null : node.id));
+          setSelectedCluster(null);
+        }}
+        onNodeDragStop={handleNodeDragStop}
+        onPaneClick={() => { setSelectedSkillId(null); setSelectedCluster(null); }}
+        fitView
+        fitViewOptions={{ padding: 0.1 }}
+        minZoom={0.1}
+        maxZoom={2}
+        style={{ background: "var(--dt-color-background-canvas)" }}
+      >
+        <Background color="var(--dt-color-border-default)" gap={24} size={1} />
+        <Controls />
+        <Panel position="top-right">
+          <button
+            onClick={resetLayout}
+            style={{
+              background: "var(--dt-color-background-base-default)",
+              border: "1px solid var(--dt-color-border-default)",
+              color: "var(--dt-color-text-primary)",
+              borderRadius: 6,
+              padding: "6px 12px",
+              cursor: "pointer",
+              fontSize: 12,
+            }}
+          >
+            Reset Layout
+          </button>
+        </Panel>
+
+        {/* Cluster hulls rendered as SVG overlay via ReactFlow Panel */}
+        <svg
+          style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", overflow: "visible" }}
+        >
+          <ClusterHulls
+            clusters={clusters}
+            nodes={nodes}
+            skills={skills}
+            selectedClusterId={selectedCluster?.cluster_id ?? null}
+            onClusterClick={(c) => { setSelectedCluster(c); setSelectedSkillId(null); }}
+          />
+        </svg>
+      </ReactFlow>
+
+      {selectedSkill && (
+        <SkillDrawer
+          skill={selectedSkill}
+          edges={graphEdges}
+          skills={skills}
+          persistCounts={persistCounts}
+          totalPrompts={totalPrompts}
+          onClose={() => setSelectedSkillId(null)}
+          onSeedPrompt={onSeedPrompt}
+        />
+      )}
+      {selectedCluster && !selectedSkillId && (
+        <ClusterDrawer
+          cluster={selectedCluster}
+          skills={skills}
+          onClose={() => setSelectedCluster(null)}
+          onBuildFromCluster={onSeedPrompt}
+        />
+      )}
+    </div>
+  );
+}
+
+// ── Page shell ────────────────────────────────────────────────────────────────
+export const TopologyPage = () => {
+  const navigate = useNavigate();
+
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [graphEdges, setGraphEdges] = useState<StoredGraphEdge[]>([]);
+  const [clusters, setClusters] = useState<StoredCluster[]>([]);
+  const [persistCounts, setPersistCounts] = useState<Record<string, number>>({});
+  const [totalPrompts, setTotalPrompts] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadingMsg, setLoadingMsg] = useState("Loading skills…");
+  const [coldStart, setColdStart] = useState(false);
+
+  // Toolbar state
+  const [pmiThreshold, setPmiThreshold] = useState(0.4);
+  const [showIsolated, setShowIsolated] = useState(true);
+  const [filterCategory, setFilterCategory] = useState("all");
+  const [filterSource, setFilterSource] = useState("all");
+  const [edgeTypeFilter, setEdgeTypeFilter] = useState(["co_occurs_with", "depends_on", "references"]);
+
+  const allCategories = useMemo(() => [...new Set(skills.map((s) => s.category).filter(Boolean) as string[])], [skills]);
+  const allSources = useMemo(() => [...new Set(skills.map((s) => s.source))], [skills]);
+
+  const onSeedPrompt = useCallback(
+    (ids: string[]) => {
+      navigate("/prompt", { state: { preSelectedSkillIds: ids } });
+    },
+    [navigate]
+  );
+
+  const recompute = useCallback(
+    async (loadedSkills: Skill[], loadedHistory: ReturnType<typeof loadPrompts> extends Promise<infer T> ? T : never) => {
+      setLoadingMsg("Computing co-occurrence matrix…");
+      const coMatrix = buildCooccurrenceMatrix(loadedHistory);
+      const pmi = computePMI(coMatrix);
+      const edges = buildEdgeTable(loadedSkills, pmi, coMatrix);
+      const clusterResult = detectClusters(edges, loadedSkills.map((s) => s.id), pmiThreshold);
+
+      // Compute persist counts
+      const counts: Record<string, number> = {};
+      for (const entry of loadedHistory) {
+        for (const id of entry.persist_flagged ?? []) {
+          counts[id] = (counts[id] ?? 0) + 1;
+        }
+      }
+      setPersistCounts(counts);
+      setTotalPrompts(coMatrix.total_prompts);
+
+      setLoadingMsg("Saving graph data…");
+      await saveGraphEdges(edges);
+      await saveGraphClusters(clusterResult);
+      await saveCooccurrenceMatrix(coMatrix);
+
+      setGraphEdges(edges);
+      setClusters(clusterResult);
+    },
+    [pmiThreshold]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        setLoadingMsg("Loading skills…");
+        const [loadedSkills, loadedHistory, loadedEdges, loadedClusters, settings] =
+          await Promise.all([
+            listSkills(),
+            loadPrompts(),
+            loadGraphEdges(),
+            loadGraphClusters(),
+            loadSettings(),
+          ]);
+
+        if (cancelled) return;
+        setSkills(loadedSkills);
+        setPmiThreshold(settings.pmiThreshold ?? 0.4);
+        setShowIsolated(settings.showIsolatedNodes ?? true);
+
+        // Compute persist counts from history
+        const counts: Record<string, number> = {};
+        for (const entry of loadedHistory) {
+          for (const id of entry.persist_flagged ?? []) {
+            counts[id] = (counts[id] ?? 0) + 1;
+          }
+        }
+        const usableHistory = loadedHistory.filter((h) => (h.skill_ids?.length ?? 0) > 0);
+        setPersistCounts(counts);
+        setTotalPrompts(usableHistory.length);
+
+        if (loadedHistory.length < 3 || usableHistory.length === 0) {
+          setColdStart(true);
+          // Still show declared edges
+          if (loadedEdges.length === 0) {
+            const emptyMatrix = { matrix: {}, skill_frequency: {}, total_prompts: 0, computed_at: new Date().toISOString() };
+            const declaredEdges = buildEdgeTable(loadedSkills, { scores: {}, maxScore: 0 }, emptyMatrix);
+            setGraphEdges(declaredEdges);
+          } else {
+            setGraphEdges(loadedEdges);
+          }
+          setClusters(loadedClusters);
+        } else {
+          setColdStart(false);
+          if (loadedEdges.length > 0) {
+            setGraphEdges(loadedEdges);
+            setClusters(loadedClusters);
+          } else {
+            await recompute(loadedSkills, loadedHistory);
+          }
+        }
+      } catch (e) {
+        console.error("[Topology] load error:", e);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleRecompute = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [loadedSkills, loadedHistory] = await Promise.all([listSkills(), loadPrompts()]);
+      setSkills(loadedSkills);
+      await recompute(loadedSkills, loadedHistory);
+      setColdStart(false);
+    } catch (e) {
+      console.error("[Topology] recompute error:", e);
+    } finally {
+      setLoading(false);
+    }
+  }, [recompute]);
+
+  const toggleEdgeType = (type: string) => {
+    setEdgeTypeFilter((prev) =>
+      prev.includes(type) ? prev.filter((t) => t !== type) : [...prev, type]
+    );
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "calc(100vh - 56px)", overflow: "hidden" }}>
+      <div style={{ padding: "12px 24px", borderBottom: "1px solid var(--dt-color-border-default)", background: "var(--dt-color-background-base-default)", flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <PageTitle title="Skill Topology" />
+
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginLeft: "auto", flexWrap: "wrap" }}>
+            {/* Category filter */}
+            <select
+              value={filterCategory}
+              onChange={(e) => setFilterCategory(e.target.value)}
+              style={{ ...selectStyle, fontSize: 11 }}
+            >
+              <option value="all">All Categories</option>
+              {allCategories.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+
+            {/* Source filter */}
+            <select
+              value={filterSource}
+              onChange={(e) => setFilterSource(e.target.value)}
+              style={{ ...selectStyle, fontSize: 11 }}
+            >
+              <option value="all">All Sources</option>
+              {allSources.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+
+            {/* Edge type toggles */}
+            {[
+              { type: "co_occurs_with", label: "Co-occurs", color: "#1496FF" },
+              { type: "depends_on", label: "Depends", color: "#73BE28" },
+              { type: "references", label: "Refs", color: "#9C67D7" },
+            ].map(({ type, label, color }) => (
+              <button
+                key={type}
+                onClick={() => toggleEdgeType(type)}
+                style={{
+                  padding: "3px 8px",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  borderRadius: 4,
+                  border: `1px solid ${edgeTypeFilter.includes(type) ? color : "var(--dt-color-border-default)"}`,
+                  background: edgeTypeFilter.includes(type) ? `${color}22` : "transparent",
+                  color: edgeTypeFilter.includes(type) ? color : "var(--dt-color-text-secondary)",
+                  cursor: "pointer",
+                }}
+              >
+                {label}
+              </button>
+            ))}
+
+            {/* PMI threshold */}
+            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <span style={{ fontSize: 11, color: "var(--dt-color-text-secondary)", whiteSpace: "nowrap" }}>PMI ≥</span>
+              <input
+                type="range"
+                min={0} max={1} step={0.05}
+                value={pmiThreshold}
+                onChange={(e) => setPmiThreshold(parseFloat(e.target.value))}
+                style={{ width: 80 }}
+              />
+              <span style={{ fontSize: 11, color: "var(--dt-color-text-primary)", minWidth: 28 }}>{pmiThreshold.toFixed(2)}</span>
+            </div>
+
+            {/* Isolated nodes toggle */}
+            <button
+              onClick={() => setShowIsolated((v) => !v)}
+              style={{
+                padding: "3px 8px",
+                fontSize: 11,
+                fontWeight: 600,
+                borderRadius: 4,
+                border: `1px solid ${showIsolated ? "#BEDF2A" : "var(--dt-color-border-default)"}`,
+                background: showIsolated ? "rgba(190,223,42,0.12)" : "transparent",
+                color: showIsolated ? "#BEDF2A" : "var(--dt-color-text-secondary)",
+                cursor: "pointer",
+              }}
+            >
+              Isolated
+            </button>
+
+            {/* Recompute */}
+            <button
+              onClick={handleRecompute}
+              disabled={loading}
+              style={{
+                padding: "3px 10px",
+                fontSize: 11,
+                fontWeight: 600,
+                borderRadius: 4,
+                border: "1px solid var(--dt-color-border-default)",
+                background: "var(--dt-color-background-base-raised)",
+                color: "var(--dt-color-text-primary)",
+                cursor: loading ? "wait" : "pointer",
+              }}
+            >
+              {loading ? "Computing…" : "↺ Recompute"}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {coldStart && (
+        <div style={{
+          margin: "8px 24px 0",
+          padding: "8px 12px",
+          background: "rgba(190,223,42,0.1)",
+          border: "1px solid rgba(190,223,42,0.4)",
+          borderRadius: 6,
+          fontSize: 12,
+          color: "var(--dt-color-text-secondary)",
+          flexShrink: 0,
+        }}>
+          Behavioral edges require at least 3 saved system prompts with skill references. Showing declared dependencies only.
+        </div>
+      )}
+
+      {loading ? (
+        <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 12 }}>
+          <div style={{ fontSize: 13, color: "var(--dt-color-text-secondary)" }}>{loadingMsg}</div>
+        </div>
+      ) : (
+        <div style={{ flex: 1, position: "relative" }}>
+          <ReactFlowProvider>
+            <TopologyCanvas
+              skills={skills}
+              graphEdges={graphEdges}
+              clusters={clusters}
+              persistCounts={persistCounts}
+              totalPrompts={totalPrompts}
+              pmiThreshold={pmiThreshold}
+              showIsolated={showIsolated}
+              filterCategory={filterCategory}
+              filterSource={filterSource}
+              edgeTypeFilter={edgeTypeFilter}
+              onSeedPrompt={onSeedPrompt}
+            />
+          </ReactFlowProvider>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const selectStyle: React.CSSProperties = {
+  background: "var(--dt-color-background-base-default)",
+  border: "1px solid var(--dt-color-border-default)",
+  color: "var(--dt-color-text-primary)",
+  borderRadius: 4,
+  padding: "3px 6px",
+  cursor: "pointer",
+};
