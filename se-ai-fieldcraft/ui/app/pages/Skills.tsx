@@ -71,6 +71,18 @@ function downloadsToBuckets(events: DownloadEvent[], days = 14): number[] {
   return buckets;
 }
 
+// Pulls a "USE FOR: ..." or "DO NOT USE FOR: ..." sentence to the front so
+// truncation doesn't bury the highest-signal line. Returns the original text
+// unchanged if no marker is present.
+function prioritizeUseFor(text: string): string {
+  if (!text) return "";
+  const match = text.match(/(do\s*not\s*use\s*for|use\s*for)\s*[:\-]?\s*[^.!?\n]+[.!?]?/i);
+  if (!match) return text;
+  const captured = match[0].trim();
+  const rest = text.replace(match[0], "").replace(/\s+/g, " ").trim();
+  return rest ? `${captured} — ${rest}` : captured;
+}
+
 function uploadsToBuckets(skills: Skill[], days = 14): number[] {
   const now = Date.now();
   const buckets = Array<number>(days).fill(0);
@@ -82,7 +94,7 @@ function uploadsToBuckets(skills: Skill[], days = 14): number[] {
 }
 
 // ── Per-card sparkline (14d downloads) ────────────────────────────────────────
-function CardSparkline({ values, total }: { values: number[]; total: number }) {
+function CardSparkline({ values, total, isNew }: { values: number[]; total: number; isNew: boolean }) {
   const W = 180, H = 36;
   const path = sparkPath(values, W, H);
   const max = Math.max(...values, 1);
@@ -96,9 +108,28 @@ function CardSparkline({ values, total }: { values: number[]; total: number }) {
         <span style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--fg-mute)" }}>
           Downloads · 14d
         </span>
-        <span style={{ fontFamily: "ui-monospace, 'IBM Plex Mono', monospace", fontSize: 14, color: "var(--fg)", fontWeight: 500 }}>
-          {total}
-        </span>
+        {total === 0 && isNew ? (
+          <span style={{
+            fontSize: 11,
+            fontWeight: 600,
+            color: "var(--dt-lime)",
+            background: "rgba(190, 223, 42, 0.15)",
+            border: "1px solid rgba(190, 223, 42, 0.45)",
+            padding: "2px 8px",
+            borderRadius: 4,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            width: "fit-content",
+          }}>
+            <span style={{ width: 5, height: 5, borderRadius: "50%", background: "var(--dt-lime)" }} />
+            New
+          </span>
+        ) : (
+          <span style={{ fontFamily: "ui-monospace, 'IBM Plex Mono', monospace", fontSize: 14, color: "var(--fg)", fontWeight: 500 }}>
+            {total}
+          </span>
+        )}
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} style={{ flex: 1, height: H, marginLeft: "auto" }} preserveAspectRatio="none">
         <defs>
@@ -577,6 +608,7 @@ function SkillCard({
   const [editingPlatform, setEditingPlatform] = useState(false);
   const buckets = useMemo(() => downloadsToBuckets(downloadEvents, 14), [downloadEvents]);
   const totalDownloads = downloadEvents.length;
+  const isNewlyUploaded = (Date.now() - new Date(skill.uploadedAt).getTime()) < 14 * 86400000;
 
   const updated = new Date(skill.versionedAt ?? skill.uploadedAt);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -697,33 +729,43 @@ function SkillCard({
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <button
               onClick={() => onPinToggle(skill.id, !skill.pinned)}
-              title={skill.pinned ? "Unpin" : "Pin as important"}
+              title={skill.pinned ? "Unpin from favorites" : "Add to favorites"}
+              aria-pressed={skill.pinned}
               style={{
-                background: "transparent",
-                border: "none",
-                cursor: "pointer",
-                color: skill.pinned ? "var(--dt-lime)" : "var(--fg-mute)",
-                padding: 2,
                 display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                padding: "5px 9px",
+                borderRadius: 6,
+                background: skill.pinned ? "rgba(190, 223, 42, 0.18)" : "transparent",
+                border: skill.pinned ? "1px solid rgba(190, 223, 42, 0.55)" : "1px solid var(--border)",
+                color: skill.pinned ? "var(--dt-lime)" : "var(--fg-3)",
+                cursor: "pointer",
+                fontSize: 12,
+                fontWeight: 600,
+                lineHeight: 1,
               }}
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill={skill.pinned ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2"><path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z" /></svg>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill={skill.pinned ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2"><path d="M12 17.27l5.18 3.13-1.37-5.92L20.5 9.5l-6.06-.52L12 3.5l-2.44 5.48L3.5 9.5l4.69 4.98-1.37 5.92z" /></svg>
+              {skill.pinned ? "Pinned" : "Pin"}
             </button>
             <button
               onClick={handleVisToggle}
               disabled={togglingVis}
-              title={skill.isPublic ? "Shared — click to make private" : "Private — click to share"}
+              title={skill.isPublic ? "Shared with tenant — click to make private" : "Private to you — click to share"}
               style={{
-                display: "flex",
+                display: "inline-flex",
                 alignItems: "center",
                 gap: 6,
-                fontSize: 11,
+                padding: "5px 10px",
+                borderRadius: 6,
+                background: skill.isPublic ? "rgba(20, 150, 255, 0.18)" : "rgba(115, 190, 40, 0.18)",
+                border: `1px solid ${skill.isPublic ? "rgba(20, 150, 255, 0.55)" : "rgba(115, 190, 40, 0.55)"}`,
                 color: status.color,
-                fontWeight: 500,
-                background: "transparent",
-                border: "none",
+                fontSize: 11,
+                fontWeight: 600,
                 cursor: togglingVis ? "wait" : "pointer",
-                padding: 0,
+                lineHeight: 1,
               }}
             >
               <span
@@ -732,7 +774,7 @@ function SkillCard({
                   height: 7,
                   borderRadius: "50%",
                   background: status.color,
-                  boxShadow: `0 0 0 3px ${status.halo}`,
+                  boxShadow: `0 0 0 2px ${status.halo}`,
                 }}
               />
               {status.label}
@@ -788,10 +830,11 @@ function SkillCard({
           )}
         </div>
 
-        {/* Row 3 — context triggers + summary (3-line clamp) */}
+        {/* Row 3 — context triggers + summary (3-line clamp, USE FOR pulled forward) */}
         {(() => {
           const triggers = skill.context_triggers ?? [];
-          const summaryText = (skill.summary || skill.description || "").replace(/\n+/g, " · ").trim();
+          const rawSummary = (skill.summary || skill.description || "").replace(/\n+/g, " · ").trim();
+          const summaryText = prioritizeUseFor(rawSummary);
           if (triggers.length === 0 && !summaryText) {
             return <div style={{ fontSize: 13, color: "var(--fg-3)", fontStyle: "italic" }}>No triggers or summary</div>;
           }
@@ -822,7 +865,7 @@ function SkillCard({
         })()}
 
         {/* Row 4 — sparkline */}
-        {viewMode === "grid" && <CardSparkline values={buckets} total={totalDownloads} />}
+        {viewMode === "grid" && <CardSparkline values={buckets} total={totalDownloads} isNew={isNewlyUploaded} />}
 
         {/* Row 5 — footer */}
         <div
@@ -860,40 +903,40 @@ function SkillCard({
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /></svg>
             </button>
-            <Link
-              to={`/skills/${skill.id}`}
-              style={{
-                padding: "6px 10px",
-                fontSize: 12,
-                borderRadius: 6,
-                border: "1px solid var(--border)",
-                color: "var(--fg)",
-                background: "transparent",
-                fontWeight: 500,
-                textDecoration: "none",
-              }}
-            >
-              View
-            </Link>
             <button
               onClick={() => {
                 downloadSkillZip(skill);
                 onDownload(skill.id);
               }}
               style={{
-                padding: "6px 12px",
+                padding: "6px 10px",
+                fontSize: 12,
+                borderRadius: 6,
+                border: "1px solid var(--border)",
+                color: "var(--fg-2)",
+                background: "transparent",
+                cursor: "pointer",
+                fontWeight: 500,
+              }}
+            >
+              Download
+            </button>
+            <Link
+              to={`/skills/${skill.id}`}
+              style={{
+                padding: "6px 14px",
                 fontSize: 12,
                 borderRadius: 6,
                 border: "none",
                 background: "var(--dt-purple)",
                 color: "#fff",
-                cursor: "pointer",
-                fontWeight: 500,
+                fontWeight: 600,
+                textDecoration: "none",
                 boxShadow: "0 1px 0 rgba(255,255,255,0.08) inset",
               }}
             >
-              Download
-            </button>
+              View
+            </Link>
           </div>
         </div>
       </div>
@@ -1049,6 +1092,8 @@ export const SkillsPage = () => {
   const [filterDependency, setFilterDependency] = useState<string>("all");
   const [filterTimeRange, setFilterTimeRange] = useState<string>("all");
   const [filterStaleOnly, setFilterStaleOnly] = useState<boolean>(false);
+  const [filterFavoritesOnly, setFilterFavoritesOnly] = useState<boolean>(false);
+  const [filterVisibility, setFilterVisibility] = useState<string>("all");
   const [activeExtras, setActiveExtras] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
   const [debugLog, setDebugLog] = useState<string[]>([]);
@@ -1365,6 +1410,9 @@ export const SkillsPage = () => {
         const days = (now - new Date(s.versionedAt ?? s.uploadedAt).getTime()) / 86400000;
         if (days <= 30) return false;
       }
+      if (filterFavoritesOnly && !s.pinned) return false;
+      if (filterVisibility === "shared" && !s.isPublic) return false;
+      if (filterVisibility === "private" && s.isPublic) return false;
       if (search) {
         const needle = search.toLowerCase();
         const hay = `${s.name} ${s.description} ${s.summary} ${(s.context_triggers ?? []).join(" ")} ${s.tags.join(" ")} ${s.tools.join(" ")} ${s.category ?? ""} ${s.platform ?? ""}`.toLowerCase();
@@ -1373,7 +1421,7 @@ export const SkillsPage = () => {
       return true;
     });
     return filtered.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
-  }, [skills, filterSources, filterCategory, filterPlatform, maxTokenWeightFilter, filterToolTarget, filterDependency, filterTimeRange, filterStaleOnly, search]);
+  }, [skills, filterSources, filterCategory, filterPlatform, maxTokenWeightFilter, filterToolTarget, filterDependency, filterTimeRange, filterStaleOnly, filterFavoritesOnly, filterVisibility, search]);
 
   // Stat strip data
   const uploadBuckets = useMemo(() => uploadsToBuckets(skills, 14), [skills]);
@@ -1542,10 +1590,31 @@ export const SkillsPage = () => {
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search skills, sources, dependencies…"
+            placeholder={skills.length > 0 ? `Search ${skills.length} skill${skills.length !== 1 ? "s" : ""}…` : "Search skills…"}
             style={{ background: "transparent", border: "none", outline: "none", color: "var(--fg)", fontSize: 13, flex: 1 }}
           />
         </div>
+        <button
+          onClick={() => setFilterFavoritesOnly((v) => !v)}
+          title="Show only pinned/favorited skills"
+          aria-pressed={filterFavoritesOnly}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            padding: "7px 12px",
+            borderRadius: 999,
+            background: filterFavoritesOnly ? "rgba(190, 223, 42, 0.18)" : "var(--bg-1)",
+            border: filterFavoritesOnly ? "1px solid rgba(190, 223, 42, 0.55)" : "1px solid var(--border)",
+            color: filterFavoritesOnly ? "var(--dt-lime)" : "var(--fg-2)",
+            fontSize: 12,
+            cursor: "pointer",
+            fontWeight: 500,
+          }}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill={filterFavoritesOnly ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2"><path d="M12 17.27l5.18 3.13-1.37-5.92L20.5 9.5l-6.06-.52L12 3.5l-2.44 5.48L3.5 9.5l4.69 4.98-1.37 5.92z" /></svg>
+          Favorites
+        </button>
         <MultiChip
           label="All sources"
           values={filterSources}
@@ -1622,6 +1691,19 @@ export const SkillsPage = () => {
             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6L6 18M6 6l12 12" /></svg>
           </button>
         )}
+        {activeExtras.has("visibility") && (
+          <ChipDropdown
+            label="Visibility"
+            value={filterVisibility}
+            options={[
+              { value: "all", label: "Any visibility" },
+              { value: "private", label: "Private only" },
+              { value: "shared", label: "Shared only" },
+            ]}
+            onChange={(v) => { setFilterVisibility(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("visibility"); return ns; }); }}
+            active={filterVisibility !== "all"}
+          />
+        )}
 
         <AddFilterChip
           available={[
@@ -1629,6 +1711,7 @@ export const SkillsPage = () => {
             { key: "dependency", label: "Dependency" },
             { key: "timeRange", label: "Time range" },
             { key: "stale", label: "Stale only (>30d)" },
+            { key: "visibility", label: "Visibility (private/shared)" },
           ].filter((opt) => !activeExtras.has(opt.key))}
           onAdd={(key) => {
             setActiveExtras((s) => new Set([...s, key]));
