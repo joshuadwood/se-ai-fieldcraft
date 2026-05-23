@@ -55,8 +55,11 @@ The Python and Go implementations are functionally identical and share the same
 
 ## Config format
 
-Both implementations read `skill_watcher.toml` from the same directory as the
-binary (or script), then fall back to the current working directory.
+There is one canonical config file: **`dist/skill_watcher.toml`**, co-located
+with both binaries. Edit it directly before running.
+
+The Python script (`skill_watcher.py`) also searches `dist/skill_watcher.toml`
+automatically, so both implementations share the same file.
 
 ```toml
 [skill_watcher]

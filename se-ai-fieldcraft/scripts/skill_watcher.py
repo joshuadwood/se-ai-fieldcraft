@@ -356,6 +356,7 @@ DEFAULTS = {
 CONFIG_SEARCH_PATHS = [
     Path.cwd() / "skill_watcher.toml",
     Path(__file__).parent / "skill_watcher.toml",
+    Path(__file__).parent / "dist" / "skill_watcher.toml",  # canonical location alongside binaries
 ]
 
 
