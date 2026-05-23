@@ -1,6 +1,6 @@
-# skill_watcher.toml — Configuration for skill_watcher.py
-# Place this file in the directory where you run the watcher,
-# or pass --config /path/to/skill_watcher.toml explicitly.
+# skill_watcher.toml — Configuration for skill_watcher
+# Place this file in the same directory as the binary, or in your working
+# directory, or pass --config /path/to/skill_watcher.toml explicitly.
 # CLI flags always override values here.
 
 [skill_watcher]
