@@ -1,0 +1,26 @@
+# skill_watcher.toml — Configuration for skill_watcher.py
+# Place this file in the directory where you run the watcher,
+# or pass --config /path/to/skill_watcher.toml explicitly.
+# CLI flags always override values here.
+
+[skill_watcher]
+
+# Directory to scan recursively for SKILL.md files (required).
+directory = "~/skills"
+
+# Dynatrace platform token — starts with dt0s16. (required).
+# Keep this file out of source control if it contains a real token.
+token = "dt0s16.YOUR_TOKEN_HERE"
+
+# Label applied to every skill uploaded in this session.
+# Common values: "Claude Code", "Claude Code (Personal)", "Github CoPilot", "Claude Chat"
+source = "Claude Code"
+
+# Dynatrace environment base URL.
+base_url = "https://qof78400.apps.dynatrace.com"
+
+# Seconds between scans. Set to 0 to run once and exit.
+interval = 60
+
+# Set to true to report what would be uploaded without actually POSTing.
+dry_run = false

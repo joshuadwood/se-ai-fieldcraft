@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
 """
-skill_watcher.py — Watch a directory for SKILL.md files and upload new ones
+skill_watcher — Watch a directory for new SKILL.md files and upload them
 to the SE AI Fieldcraft app via the Dynatrace Document API.
 
+Config file (skill_watcher.toml) is loaded from the current directory,
+the script's own directory, or the path given by --config. CLI flags
+always override config file values.
+
 Usage:
-  python skill_watcher.py \\
-    --directory /path/to/skills \\
-    --token dt0s16.XXX \\
-    --source "Claude Code" \\
-    [--base-url https://qof78400.apps.dynatrace.com] \\
-    [--interval 60] \\
-    [--dry-run]
+  ./skill_watcher.py [--config skill_watcher.toml] [--dry-run] [--interval 0]
 
 Run as a background process:
-  nohup python skill_watcher.py --directory ~/skills --token $DT_TOKEN &
+  nohup ./skill_watcher.py >> ~/skill-watcher.log 2>&1 &
 """
 
 import argparse
@@ -22,6 +20,7 @@ import os
 import re
 import sys
 import time
+import tomllib
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -345,19 +344,63 @@ def run_once(client: DTDocumentClient, directory: str, source: str, dry_run: boo
     return uploaded
 
 
+DEFAULTS = {
+    "directory": None,
+    "token": None,
+    "source": "Claude Code",
+    "base_url": "https://qof78400.apps.dynatrace.com",
+    "interval": 60,
+    "dry_run": False,
+}
+
+CONFIG_SEARCH_PATHS = [
+    Path.cwd() / "skill_watcher.toml",
+    Path(__file__).parent / "skill_watcher.toml",
+]
+
+
+def load_config(path: Optional[str]) -> dict:
+    """Load skill_watcher.toml; return {} if not found."""
+    candidates = [Path(path)] if path else CONFIG_SEARCH_PATHS
+    for p in candidates:
+        if p.exists():
+            with open(p, "rb") as f:
+                cfg = tomllib.load(f)
+            log(f"Config loaded from {p}")
+            return cfg.get("skill_watcher", cfg)  # allow top-level or [skill_watcher] section
+    if path:
+        print(f"ERROR: config file not found: {path}", file=sys.stderr)
+        sys.exit(1)
+    return {}
+
+
 def main() -> None:
+    # Pre-parse just --config so we can load it before the full parse
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config", "-c")
+    pre.add_argument("--dry-run", action="store_true")
+    known, _ = pre.parse_known_args()
+
+    cfg = load_config(known.config)
+
     parser = argparse.ArgumentParser(
         description="Watch a directory for SKILL.md files and upload new ones to SE AI Fieldcraft.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument("--directory", "-d", required=True, help="Directory to scan for SKILL.md files")
-    parser.add_argument("--token", "-t", required=True, help="Dynatrace platform token (dt0s16.XXX)")
-    parser.add_argument("--source", "-s", default="Claude Code", help='Skill source label, e.g. "Claude Code" (default: Claude Code)')
-    parser.add_argument("--base-url", default="https://qof78400.apps.dynatrace.com", help="Dynatrace environment base URL")
-    parser.add_argument("--interval", "-i", type=int, default=60, help="Poll interval in seconds (default: 60). 0 = run once and exit.")
-    parser.add_argument("--dry-run", action="store_true", help="Parse and report what would be uploaded; do not POST")
+    parser.add_argument("--config", "-c", help="Path to skill_watcher.toml (default: auto-detected)")
+    parser.add_argument("--directory", "-d", default=cfg.get("directory"), help="Directory to scan for SKILL.md files")
+    parser.add_argument("--token", "-t", default=cfg.get("token"), help="Dynatrace platform token (dt0s16.XXX)")
+    parser.add_argument("--source", "-s", default=cfg.get("source", DEFAULTS["source"]), help='Skill source label (default: "Claude Code")')
+    parser.add_argument("--base-url", default=cfg.get("base_url", DEFAULTS["base_url"]), help="Dynatrace environment base URL")
+    parser.add_argument("--interval", "-i", type=int, default=cfg.get("interval", DEFAULTS["interval"]), help="Poll interval in seconds (default: 60). 0 = run once and exit.")
+    parser.add_argument("--dry-run", action="store_true", default=cfg.get("dry_run", DEFAULTS["dry_run"]), help="Report what would be uploaded; do not POST")
     args = parser.parse_args()
+
+    if not args.directory:
+        parser.error("--directory is required (or set directory in skill_watcher.toml)")
+    if not args.token:
+        parser.error("--token is required (or set token in skill_watcher.toml)")
 
     directory = os.path.expanduser(args.directory)
     if not os.path.isdir(directory):
