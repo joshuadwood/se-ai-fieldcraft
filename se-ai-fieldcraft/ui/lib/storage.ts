@@ -690,3 +690,71 @@ export async function renameCluster(clusterId: string, name: string): Promise<vo
   );
   await saveGraphClusters(updated);
 }
+
+// ── Binary assets (skill_watcher binaries + config) ───────────────────────────
+const DOC_TYPE_BINARY = "se-ai-fieldcraft-binary";
+
+export interface BinaryAsset {
+  id: string;
+  name: string;
+  filename: string;
+  info: string;
+  updatedAt: string;
+}
+
+export async function listBinaryAssets(): Promise<BinaryAsset[]> {
+  const all = await listAllAccessibleDocuments();
+  const assets: BinaryAsset[] = [];
+  for (const doc of all) {
+    if (doc.type !== DOC_TYPE_BINARY) continue;
+    let filename = doc.name;
+    let info = "";
+    try {
+      const parsed = JSON.parse(doc.name); // fallback if name is JSON
+      filename = parsed.filename ?? doc.name;
+      info = parsed.info ?? "";
+    } catch { /* name is a plain string */ }
+    // description field holds JSON: {"filename":"…","info":"…"}
+    // It's not in the list response — derive from known names
+    const knownFilenames: Record<string, { filename: string; info: string }> = {
+      "skill-watcher-linux":   { filename: "skill_watcher",      info: "Linux x86-64 standalone binary" },
+      "skill-watcher-windows": { filename: "skill_watcher.exe",  info: "Windows x86-64 standalone binary" },
+      "skill-watcher-config":  { filename: "skill_watcher.toml", info: "Configuration file template" },
+    };
+    const known = knownFilenames[doc.name];
+    if (known) { filename = known.filename; info = known.info; }
+    assets.push({
+      id: doc.id,
+      name: doc.name,
+      filename,
+      info,
+      updatedAt: "",
+    });
+  }
+  return assets;
+}
+
+async function readDocumentBlob(id: string): Promise<Blob> {
+  const result: unknown = await documentsClient.downloadDocumentContent({ id });
+  if (result && typeof (result as { get?: (t: string) => unknown }).get === "function") {
+    const binary = result as { get: (t: string) => unknown };
+    const blob = binary.get("blob") as Blob | Promise<Blob>;
+    return blob instanceof Promise ? await blob : blob;
+  }
+  if (typeof Blob !== "undefined" && result instanceof Blob) return result;
+  if (typeof Response !== "undefined" && result instanceof Response) return await result.blob();
+  if (result instanceof ArrayBuffer) return new Blob([result]);
+  throw new Error(`downloadDocumentContent returned unexpected type for binary: ${typeof result}`);
+}
+
+export async function downloadBinaryAsset(asset: BinaryAsset): Promise<void> {
+  const blob = await readDocumentBlob(asset.id);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = asset.filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}

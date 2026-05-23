@@ -17,7 +17,10 @@ import {
   saveAnthropicKey,
   saveSettings,
   setAllDocumentsVisibility,
+  listBinaryAssets,
+  downloadBinaryAsset,
   type AppSettings,
+  type BinaryAsset,
 } from "../../lib/storage";
 import { ANTHROPIC_MODELS, DEFAULT_ANTHROPIC_MODEL } from "../../lib/anthropicEnrich";
 import { Section } from "../components/Section";
@@ -214,6 +217,10 @@ export const SettingsPage = () => {
   const [newPlatform, setNewPlatform] = useState("");
   const [bulkVisibilityProgress, setBulkVisibilityProgress] = useState<{ done: number; total: number } | null>(null);
 
+  const [binaryAssets, setBinaryAssets] = useState<BinaryAsset[]>([]);
+  const [binaryAssetsLoading, setBinaryAssetsLoading] = useState(true);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
   useEffect(() => {
     loadSettings()
       .then(setSettings)
@@ -223,6 +230,11 @@ export const SettingsPage = () => {
     loadAnthropicKey()
       .then((k) => setAnthropicKey(k ?? ""))
       .catch((e) => console.error("[Settings] anthropic key load:", e));
+
+    listBinaryAssets()
+      .then(setBinaryAssets)
+      .catch((e) => console.error("[Settings] binary assets load:", e))
+      .finally(() => setBinaryAssetsLoading(false));
 
     Promise.all([listSkills(), loadSettings()])
       .then(([skills, s]) => {
@@ -468,6 +480,66 @@ export const SettingsPage = () => {
                 </Text>
               </Flex>
             </Flex>
+          </Panel>
+
+          <Section title="skill_watcher" />
+          <Panel
+            title="Download skill_watcher"
+            subtitle="Standalone background tool that watches a directory for SKILL.md files and uploads new ones automatically. No runtime required — just the binary and a config file."
+            accentColor="#BEDF2A"
+          >
+            {binaryAssetsLoading ? (
+              <Text color="secondary" style={{ fontSize: 13 }}>Loading…</Text>
+            ) : binaryAssets.length === 0 ? (
+              <Text color="secondary" style={{ fontSize: 13 }}>No binaries found in storage.</Text>
+            ) : (
+              <Flex flexDirection="column" gap={8}>
+                {[
+                  { key: "skill-watcher-linux",   icon: "🐧", label: "Linux",   ext: "" },
+                  { key: "skill-watcher-windows",  icon: "🪟", label: "Windows", ext: ".exe" },
+                  { key: "skill-watcher-config",   icon: "⚙️", label: "Config",  ext: ".toml" },
+                ].map(({ key, icon, label, ext }) => {
+                  const asset = binaryAssets.find((a) => a.name === key);
+                  if (!asset) return null;
+                  const isDownloading = downloadingId === asset.id;
+                  return (
+                    <Flex key={key} alignItems="center" gap={12} style={{
+                      padding: "10px 14px",
+                      background: "var(--bg-1)",
+                      border: "1px solid var(--border-soft)",
+                      borderRadius: 6,
+                    }}>
+                      <span style={{ fontSize: 18, lineHeight: 1 }}>{icon}</span>
+                      <Flex flexDirection="column" gap={2} style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 13, fontWeight: 600 }}>
+                          skill_watcher{ext}
+                        </Text>
+                        <Text color="secondary" style={{ fontSize: 11 }}>{asset.info} · {label}</Text>
+                      </Flex>
+                      <Button
+                        variant="accent"
+                        disabled={isDownloading}
+                        onClick={async () => {
+                          setDownloadingId(asset.id);
+                          try {
+                            await downloadBinaryAsset(asset);
+                          } catch (e) {
+                            setError(`Download failed: ${String(e)}`);
+                          } finally {
+                            setDownloadingId(null);
+                          }
+                        }}
+                      >
+                        {isDownloading ? "Downloading…" : "Download"}
+                      </Button>
+                    </Flex>
+                  );
+                })}
+                <Text color="secondary" style={{ fontSize: 11, marginTop: 4 }}>
+                  Edit <code style={{ fontFamily: "monospace" }}>skill_watcher.toml</code> with your directory and token, then run the binary. See the config file for all options.
+                </Text>
+              </Flex>
+            )}
           </Panel>
 
           <Section title="API Reference" />
