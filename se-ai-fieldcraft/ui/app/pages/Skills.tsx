@@ -131,21 +131,40 @@ function CardSparkline({ values, total, isNew }: { values: number[]; total: numb
           </span>
         )}
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} style={{ flex: 1, height: H, marginLeft: "auto" }} preserveAspectRatio="none">
-        <defs>
-          <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" stopColor="#BEDF2A" stopOpacity="0.35" />
-            <stop offset="100%" stopColor="#BEDF2A" stopOpacity="0" />
-          </linearGradient>
-        </defs>
+      <div style={{ position: "relative", flex: 1, height: H, marginLeft: "auto" }}>
         {total > 0 && (
-          <>
-            <path d={`${path} L ${W - 2} ${H} L 2 ${H} Z`} fill={`url(#${gradId})`} />
-            <path d={path} fill="none" stroke="#BEDF2A" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-            <circle cx={W - 2} cy={lastY} r="2.5" fill="#BEDF2A" />
-          </>
+          <span
+            title={`Peak: ${max} download${max === 1 ? "" : "s"} in a day`}
+            style={{
+              position: "absolute",
+              top: 0,
+              right: 2,
+              fontFamily: "ui-monospace, 'IBM Plex Mono', monospace",
+              fontSize: 10,
+              color: "var(--fg-mute)",
+              lineHeight: 1,
+              pointerEvents: "none",
+            }}
+          >
+            {max}
+          </span>
         )}
-      </svg>
+        <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: H }} preserveAspectRatio="none">
+          <defs>
+            <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor="#BEDF2A" stopOpacity="0.35" />
+              <stop offset="100%" stopColor="#BEDF2A" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {total > 0 && (
+            <>
+              <path d={`${path} L ${W - 2} ${H} L 2 ${H} Z`} fill={`url(#${gradId})`} />
+              <path d={path} fill="none" stroke="#BEDF2A" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              <circle cx={W - 2} cy={lastY} r="2.5" fill="#BEDF2A" />
+            </>
+          )}
+        </svg>
+      </div>
     </div>
   );
 }
