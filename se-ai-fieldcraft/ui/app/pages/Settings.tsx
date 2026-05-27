@@ -1,11 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { downloadOpenApiSpec, SKILL_API_SPEC } from "../../lib/openApiSpec";
-import { Button } from "@dynatrace/strato-components/buttons";
-import { Flex } from "@dynatrace/strato-components/layouts";
-import { Text } from "@dynatrace/strato-components/typography";
-import { PageTitle } from "../components/PageTitle";
-import { Select } from "@dynatrace/strato-components/forms";
-import { ProgressBar } from "@dynatrace/strato-components/content";
 import {
   defaultSettings,
   listSkills,
@@ -23,886 +17,2306 @@ import {
   type BinaryAsset,
 } from "../../lib/storage";
 import { ANTHROPIC_MODELS, DEFAULT_ANTHROPIC_MODEL } from "../../lib/anthropicEnrich";
-import { Section } from "../components/Section";
-import { Panel, Badge } from "../components/Panel";
 
-interface CategoryEntry {
-  name: string;
-  count: number;
-  editing: boolean;
-  editValue: string;
-  saving: boolean;
+// ── Section model ─────────────────────────────────────────────────────────────
+type SectionId =
+  | "info"
+  | "api"
+  | "anthropic"
+  | "watcher"
+  | "api-ref"
+  | "sources"
+  | "categories"
+  | "platforms"
+  | "visibility"
+  | "upload"
+  | "topology";
+
+interface RailItem {
+  id: SectionId;
+  label: string;
+  color: string;
+  isNew?: boolean;
+}
+interface RailGroup {
+  group: string;
+  items: RailItem[];
 }
 
-const inputStyle: React.CSSProperties = {
-  background: "var(--dt-color-background-input-default)",
-  border: "1px solid var(--dt-color-border-default)",
-  borderRadius: 4,
-  color: "var(--dt-color-text-primary)",
-  padding: "6px 10px",
-  fontSize: 14,
-  height: 36,
+const RAIL: RailGroup[] = [
+  {
+    group: "App",
+    items: [
+      { id: "info", label: "App info", color: "var(--dt-blue)" },
+      { id: "api", label: "API access", color: "var(--dt-purple-soft)" },
+      { id: "anthropic", label: "Anthropic", color: "var(--dt-purple-soft)" },
+      { id: "watcher", label: "skill_watcher", color: "var(--dt-lime)", isNew: true },
+      { id: "api-ref", label: "API reference", color: "var(--dt-blue)" },
+    ],
+  },
+  {
+    group: "Content",
+    items: [
+      { id: "sources", label: "Source categories", color: "var(--dt-green)" },
+      { id: "categories", label: "Skill categories", color: "var(--dt-green)" },
+      { id: "platforms", label: "Skill platforms", color: "var(--dt-green)" },
+      { id: "visibility", label: "Document visibility", color: "var(--dt-lime)" },
+      { id: "upload", label: "Upload defaults", color: "var(--dt-lime)" },
+    ],
+  },
+  {
+    group: "Other",
+    items: [{ id: "topology", label: "Topology", color: "var(--dt-blue)" }],
+  },
+];
+
+const APP_VERSION = "0.27.0";
+const TENANT_HOST = "qof78400.apps.dynatrace.com";
+
+// ── Draft / diff model ────────────────────────────────────────────────────────
+interface Draft {
+  settings: AppSettings;
+  anthropicKey: string;
+}
+function emptyDraft(): Draft {
+  return { settings: defaultSettings(), anthropicKey: "" };
+}
+
+// Which sections include which AppSettings fields. Used for the save-bar copy
+// and the rail badge ("which section has unsaved edits").
+const SECTION_FIELDS: Record<SectionId, (keyof AppSettings)[]> = {
+  info: [],
+  api: ["apiToken"],
+  anthropic: ["anthropicModel", "autoRecommend"], // anthropicKey handled separately
+  watcher: [],
+  "api-ref": [],
+  sources: ["sources", "sourcePaths"],
+  categories: ["customCategories"],
+  platforms: ["customPlatforms"],
+  visibility: ["documentVisibility"],
+  upload: ["defaultSource"],
+  topology: ["pmiThreshold", "graphDepth", "autoRecomputeEvery", "showIsolatedNodes"],
 };
 
-const codeStyle: React.CSSProperties = {
-  background: "var(--dt-color-background-base-default)",
-  border: "1px solid var(--dt-color-border-default)",
-  borderRadius: 4,
-  padding: "10px 14px",
-  fontSize: 12,
-  fontFamily: "monospace",
-  color: "var(--dt-color-text-primary)",
-  whiteSpace: "pre",
-  overflowX: "auto",
-};
+function diffFields(draft: Draft, saved: Draft): { section: SectionId; field: string }[] {
+  const out: { section: SectionId; field: string }[] = [];
+  if (draft.anthropicKey !== saved.anthropicKey) out.push({ section: "anthropic", field: "anthropicKey" });
+  for (const [section, fields] of Object.entries(SECTION_FIELDS) as [SectionId, (keyof AppSettings)[]][]) {
+    for (const f of fields) {
+      if (JSON.stringify(draft.settings[f]) !== JSON.stringify(saved.settings[f])) {
+        out.push({ section, field: String(f) });
+      }
+    }
+  }
+  return out;
+}
 
-function ApiReferencePanel({ tenantHost }: { tenantHost: string }) {
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const paths = SKILL_API_SPEC.paths as Record<string, Record<string, { summary: string; description?: string }>>;
-  const sampleCurl = `# Step 1: Build a skill JSON file (skill.json)
-# See schema below for all required fields.
+// ── Icons (Lucide-style, inline SVG) ─────────────────────────────────────────
+const Icn: React.FC<{ d: React.ReactNode; w?: number; sw?: number }> = ({ d, w = 13, sw = 2 }) => (
+  <svg
+    width={w}
+    height={w}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={sw}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    {d}
+  </svg>
+);
+const IcnCheck = <Icn d={<path d="M5 12l5 5L20 7" />} w={11} sw={2.5} />;
+const IcnInfo = <Icn d={<><circle cx="12" cy="12" r="9" /><path d="M12 8v4M12 16h.01" /></>} w={11} />;
+const IcnSave = <Icn d={<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />} w={12} />;
+const IcnPlus = <Icn d={<path d="M12 5v14M5 12h14" />} w={11} sw={2.5} />;
+const IcnFolder = <Icn d={<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />} w={14} />;
+const IcnTrash = <Icn d={<><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6M14 11v6" /></>} w={12} />;
+const IcnPencil = <Icn d={<><path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4z" /></>} w={11} />;
+const IcnDownload = <Icn d={<><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="M7 10l5 5 5-5" /><path d="M12 15V3" /></>} w={11} />;
+const IcnEye = <Icn d={<><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></>} w={11} />;
+const IcnCopy = <Icn d={<><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>} w={11} />;
+const IcnLock = <Icn d={<><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>} w={11} />;
+const IcnGlobe = <Icn d={<><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18" /></>} w={11} />;
 
-curl -X POST "https://${tenantHost}/platform/document/v1/documents" \\
-  -H "Authorization: Api-Token <your-platform-token>" \\
-  -F 'metadata={"name":"my-skill","type":"se-ai-fieldcraft-skill","description":"Short description"}' \\
-  -F 'content=@skill.json;type=application/json'`;
+// Brand asset icons for skill_watcher
+const IcnLinux = <Icn d={<><path d="M8 9l4 4 4-4" /><path d="M12 3v10" /><rect x="3" y="15" width="18" height="6" rx="2" /></>} w={14} />;
+const IcnWindows = <Icn d={<><rect x="3" y="3" width="8" height="8" /><rect x="13" y="3" width="8" height="8" /><rect x="3" y="13" width="8" height="8" /><rect x="13" y="13" width="8" height="8" /></>} w={14} />;
+const IcnCog = <Icn d={<><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></>} w={14} />;
 
-  const schemaProps = SKILL_API_SPEC.components.schemas.Skill.properties as Record<
-    string,
-    { type: string; description?: string; format?: string }
-  >;
+// ── Reusable primitives ──────────────────────────────────────────────────────
+function rgba(rgb: string, a: number) {
+  return `rgba(${rgb}, ${a})`;
+}
+
+const Card: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <div style={{ background: "var(--bg-1)", border: "1px solid var(--border)", borderRadius: 12, overflow: "hidden" }}>
+    {children}
+  </div>
+);
+
+const SectionHead: React.FC<{ eyebrow?: string; title: string; subtitle?: string; right?: React.ReactNode; badge?: React.ReactNode }> = ({
+  eyebrow,
+  title,
+  subtitle,
+  right,
+  badge,
+}) => (
+  <div style={{ display: "flex", alignItems: "flex-end", gap: 12 }}>
+    <div>
+      {eyebrow && (
+        <span style={{ fontSize: 10, letterSpacing: "0.14em", textTransform: "uppercase", color: "var(--fg-mute)", fontWeight: 600 }}>
+          {eyebrow}
+        </span>
+      )}
+      <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: eyebrow ? 2 : 0 }}>
+        <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0, letterSpacing: "-0.005em", color: "var(--fg)" }}>{title}</h2>
+        {badge}
+      </div>
+      {subtitle && (
+        <p style={{ fontSize: 13, color: "var(--fg-2)", lineHeight: 1.5, maxWidth: 680, margin: "4px 0 0" }}>{subtitle}</p>
+      )}
+    </div>
+    {right && <div style={{ marginLeft: "auto" }}>{right}</div>}
+  </div>
+);
+
+const Row: React.FC<{
+  first?: boolean;
+  name: string;
+  desc?: string;
+  children: React.ReactNode;
+  foot?: React.ReactNode;
+}> = ({ first, name, desc, children, foot }) => (
+  <div
+    style={{
+      display: "grid",
+      gridTemplateColumns: "280px 1fr",
+      gap: 32,
+      padding: "18px 22px",
+      borderTop: first ? "none" : "1px solid var(--border-soft)",
+    }}
+  >
+    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+      <span style={{ fontSize: 13, fontWeight: 600, color: "var(--fg)" }}>{name}</span>
+      {desc && <span style={{ fontSize: 12, color: "var(--fg-3)", lineHeight: 1.5 }}>{desc}</span>}
+    </div>
+    <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
+      {children}
+      {foot && <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--fg-mute)" }}>{foot}</div>}
+    </div>
+  </div>
+);
+
+const TextField: React.FC<{
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  mono?: boolean;
+  type?: string;
+  unsaved?: boolean;
+  right?: React.ReactNode;
+}> = ({ value, onChange, placeholder, mono, type, unsaved, right }) => (
+  <div
+    style={{
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      background: "var(--bg)",
+      border: `1px solid ${unsaved ? "rgba(224, 168, 0, 0.45)" : "var(--border)"}`,
+      borderRadius: 8,
+      padding: "8px 12px",
+      transition: "border-color 120ms",
+    }}
+  >
+    <input
+      type={type ?? "text"}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={placeholder}
+      style={{
+        flex: 1,
+        background: "transparent",
+        border: "none",
+        outline: "none",
+        color: "var(--fg)",
+        fontSize: 13,
+        fontFamily: mono ? "'IBM Plex Mono', ui-monospace, monospace" : "inherit",
+        minWidth: 0,
+      }}
+    />
+    {right}
+  </div>
+);
+
+const PillBtn: React.FC<{ onClick?: () => void; children: React.ReactNode; title?: string }> = ({ onClick, children, title }) => (
+  <button
+    onClick={onClick}
+    title={title}
+    style={{
+      background: "transparent",
+      border: "1px solid var(--border)",
+      color: "var(--fg-2)",
+      borderRadius: 6,
+      padding: "4px 10px",
+      fontSize: 11,
+      cursor: "pointer",
+      fontWeight: 500,
+      whiteSpace: "nowrap",
+    }}
+  >
+    {children}
+  </button>
+);
+
+interface SecretFieldProps {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  unsaved?: boolean;
+  savedAt?: string; // relative time string
+  scopesHint?: React.ReactNode;
+}
+const SecretField: React.FC<SecretFieldProps> = ({ value, onChange, placeholder, unsaved, savedAt, scopesHint }) => {
+  const [revealed, setRevealed] = useState(false);
+  // Auto re-mask 5s after Show is pressed
+  useEffect(() => {
+    if (!revealed) return;
+    const t = setTimeout(() => setRevealed(false), 5000);
+    return () => clearTimeout(t);
+  }, [revealed]);
+
+  const [copied, setCopied] = useState(false);
+  const copy = useCallback(() => {
+    try {
+      navigator.clipboard?.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {}
+  }, [value]);
 
   return (
-    <Panel
-      title="Skill Submission API"
-      subtitle="OpenAPI spec for programmatically submitting SKILL.md files to this app."
-      accentColor="#BEDF2A"
-    >
-      <Flex flexDirection="column" gap={12}>
-        <Flex gap={8} alignItems="center" flexWrap="wrap">
-          <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>
-            Base URL: <span style={{ fontFamily: "monospace", color: "var(--dt-color-text-primary)" }}>
-              https://{tenantHost}
-            </span>
-          </Text>
-          <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>
-            Auth: <span style={{ fontFamily: "monospace", color: "#BEDF2A" }}>Api-Token</span>
-          </Text>
-          <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>
-            Doc type: <span style={{ fontFamily: "monospace", color: "#1496FF" }}>se-ai-fieldcraft-skill</span>
-          </Text>
-          <Button variant="accent" onClick={() => downloadOpenApiSpec(tenantHost.split(".")[0])}>
-            Download OpenAPI Spec
-          </Button>
-        </Flex>
+    <>
+      <TextField
+        value={value}
+        onChange={onChange}
+        placeholder={placeholder}
+        mono
+        type={revealed ? "text" : "password"}
+        unsaved={unsaved}
+        right={
+          <div style={{ display: "flex", gap: 4 }}>
+            <PillBtn onClick={() => setRevealed((v) => !v)}>{revealed ? "Hide" : "Show"}</PillBtn>
+            <PillBtn onClick={copy}>{copied ? "Copied ✓" : "Copy"}</PillBtn>
+          </div>
+        }
+      />
+      <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--fg-mute)" }}>
+        {unsaved ? (
+          <span style={{ color: "var(--warn)", display: "inline-flex", alignItems: "center", gap: 5 }}>
+            {IcnInfo}
+            Edited · unsaved
+          </span>
+        ) : savedAt ? (
+          <span style={{ color: "var(--dt-green)", display: "inline-flex", alignItems: "center", gap: 5 }}>
+            {IcnCheck}
+            Saved · {savedAt}
+          </span>
+        ) : (
+          <span style={{ color: "var(--fg-mute)" }}>Not set</span>
+        )}
+        {scopesHint && <span style={{ marginLeft: "auto" }}>{scopesHint}</span>}
+      </div>
+    </>
+  );
+};
 
-        {/* Endpoints */}
-        <Flex flexDirection="column" gap={4}>
-          {Object.entries(paths).map(([path, methods]) =>
-            Object.entries(methods).map(([method, op]) => {
-              const key = `${method}:${path}`;
-              const isOpen = expanded === key;
-              const methodColor: Record<string, string> = {
-                get: "#1496FF", post: "#73BE28", put: "#BEDF2A", delete: "#FF6B6B",
-              };
+const Toggle: React.FC<{ on: boolean; onChange: (v: boolean) => void; label?: string }> = ({ on, onChange, label }) => (
+  <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      onClick={() => onChange(!on)}
+      style={{
+        width: 32,
+        height: 18,
+        borderRadius: 999,
+        background: on ? "var(--dt-purple)" : "var(--bg-2)",
+        border: `1px solid ${on ? "var(--dt-purple)" : "var(--border)"}`,
+        position: "relative",
+        flexShrink: 0,
+        cursor: "pointer",
+        padding: 0,
+      }}
+    >
+      <span
+        style={{
+          position: "absolute",
+          top: 1,
+          left: on ? 15 : 1,
+          width: 14,
+          height: 14,
+          borderRadius: "50%",
+          background: "#fff",
+          transition: "left 150ms ease",
+        }}
+      />
+    </button>
+    {label && <span style={{ fontSize: 13, color: "var(--fg)" }}>{label}</span>}
+  </div>
+);
+
+const Slider: React.FC<{
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (v: number) => void;
+  formatValue: (v: number) => string;
+}> = ({ value, min, max, step, onChange, formatValue }) => {
+  const pct = (value - min) / (max - min);
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 64px", alignItems: "center", gap: 16, maxWidth: 480 }}>
+      <div style={{ position: "relative", height: 4, background: "var(--bg-2)", borderRadius: 2 }}>
+        <span style={{ position: "absolute", height: "100%", left: 0, width: `${pct * 100}%`, background: "var(--dt-lime)", borderRadius: 2 }} />
+        <span
+          style={{
+            position: "absolute",
+            left: `calc(${pct * 100}% - 7px)`,
+            top: -6,
+            width: 14,
+            height: 14,
+            borderRadius: "50%",
+            background: "var(--dt-lime)",
+            border: "2px solid var(--bg)",
+            pointerEvents: "none",
+          }}
+        />
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onChange={(e) => onChange(parseFloat(e.target.value))}
+          style={{
+            position: "absolute",
+            inset: 0,
+            width: "100%",
+            opacity: 0,
+            cursor: "pointer",
+            margin: 0,
+            padding: 0,
+            height: 18,
+            top: -7,
+          }}
+        />
+      </div>
+      <span style={{ textAlign: "right", fontFamily: "'IBM Plex Mono', ui-monospace, monospace", fontSize: 12, color: "var(--fg)" }}>
+        {formatValue(value)}
+      </span>
+    </div>
+  );
+};
+
+const Segmented: React.FC<{
+  options: { value: string; label: string; icon?: React.ReactNode }[];
+  value: string;
+  onChange: (v: string) => void;
+}> = ({ options, value, onChange }) => (
+  <div style={{ display: "inline-flex", background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 8, padding: 3, gap: 2 }}>
+    {options.map((o) => {
+      const active = o.value === value;
+      return (
+        <button
+          key={o.value}
+          onClick={() => onChange(o.value)}
+          style={{
+            padding: "6px 14px",
+            borderRadius: 5,
+            fontSize: 12,
+            fontWeight: 500,
+            background: active ? "var(--bg-2)" : "transparent",
+            color: active ? "var(--fg)" : "var(--fg-3)",
+            border: "none",
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+          }}
+        >
+          {o.icon}
+          {o.label}
+        </button>
+      );
+    })}
+  </div>
+);
+
+const NativeSelect: React.FC<{ value: string; onChange: (v: string) => void; options: { value: string; label: string }[] }> = ({
+  value,
+  onChange,
+  options,
+}) => (
+  <select
+    value={value}
+    onChange={(e) => onChange(e.target.value)}
+    style={{
+      background: "var(--bg)",
+      border: "1px solid var(--border)",
+      borderRadius: 8,
+      color: "var(--fg)",
+      padding: "8px 12px",
+      fontSize: 13,
+      cursor: "pointer",
+      width: 320,
+      colorScheme: "dark",
+      fontFamily: "inherit",
+    }}
+  >
+    {options.map((o) => (
+      <option key={o.value} value={o.value}>
+        {o.label}
+      </option>
+    ))}
+  </select>
+);
+
+const SaveFoot: React.FC<{ unsaved: boolean }> = ({ unsaved }) =>
+  unsaved ? (
+    <span style={{ color: "var(--warn)", display: "inline-flex", alignItems: "center", gap: 5 }}>
+      {IcnInfo}
+      Edited · unsaved
+    </span>
+  ) : null;
+
+const ghostBtnStyle: React.CSSProperties = {
+  padding: "8px 14px",
+  borderRadius: 8,
+  border: "1px solid var(--border)",
+  color: "var(--fg-2)",
+  background: "transparent",
+  fontSize: 12,
+  fontWeight: 500,
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 7,
+};
+const primaryBtnStyle: React.CSSProperties = {
+  padding: "8px 18px",
+  borderRadius: 8,
+  border: "none",
+  background: "var(--dt-purple)",
+  color: "#fff",
+  fontSize: 12,
+  fontWeight: 600,
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 8,
+};
+const dangerGhostBtnStyle: React.CSSProperties = {
+  ...ghostBtnStyle,
+  color: "var(--danger)",
+  borderColor: "rgba(229, 72, 77, 0.4)",
+};
+const pillBtnStyleSm: React.CSSProperties = {
+  background: "transparent",
+  border: "1px solid var(--border)",
+  color: "var(--fg-2)",
+  borderRadius: 6,
+  padding: "4px 10px",
+  fontSize: 11,
+  cursor: "pointer",
+  fontWeight: 500,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 6,
+  marginRight: 8,
+  marginBottom: 4,
+};
+const menuItemStyle: React.CSSProperties = {
+  background: "transparent",
+  border: "none",
+  color: "var(--fg-2)",
+  padding: "6px 10px",
+  textAlign: "left",
+  cursor: "pointer",
+  fontSize: 12,
+  borderRadius: 4,
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+};
+
+// Chip primitive (uppercase, 10px, color-tinted)
+function chipStyle(rgb: string): React.CSSProperties {
+  return {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 4,
+    fontSize: 9,
+    padding: "2px 7px",
+    borderRadius: 999,
+    background: rgba(rgb, 0.12),
+    color: `rgb(${rgb})`,
+    border: `1px solid ${rgba(rgb, 0.3)}`,
+    textTransform: "uppercase",
+    letterSpacing: "0.08em",
+    fontWeight: 600,
+    whiteSpace: "nowrap",
+  };
+}
+const RGB_LIME = "190, 223, 42";
+const RGB_GREEN = "115, 190, 40";
+const RGB_BLUE = "20, 150, 255";
+const RGB_PURPLE = "139, 71, 199";
+const RGB_AMBER = "224, 168, 0";
+const RGB_DANGER = "229, 72, 77";
+
+// ── Confirm modal ────────────────────────────────────────────────────────────
+const ConfirmModal: React.FC<{
+  title: string;
+  body: React.ReactNode;
+  confirmLabel: string;
+  destructive?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}> = ({ title, body, confirmLabel, destructive, onConfirm, onCancel }) => (
+  <div
+    style={{
+      position: "fixed",
+      inset: 0,
+      background: "rgba(0, 0, 0, 0.55)",
+      display: "grid",
+      placeItems: "center",
+      zIndex: 100,
+    }}
+    onClick={onCancel}
+  >
+    <div
+      onClick={(e) => e.stopPropagation()}
+      style={{
+        width: 440,
+        maxWidth: "90vw",
+        background: "var(--bg-1)",
+        border: "1px solid var(--border)",
+        borderRadius: 12,
+        padding: 24,
+        display: "flex",
+        flexDirection: "column",
+        gap: 16,
+        color: "var(--fg)",
+      }}
+    >
+      <h3 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>{title}</h3>
+      <div style={{ fontSize: 13, color: "var(--fg-2)", lineHeight: 1.5 }}>{body}</div>
+      <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+        <button onClick={onCancel} style={ghostBtnStyle}>
+          Cancel
+        </button>
+        <button
+          onClick={onConfirm}
+          style={destructive ? { ...primaryBtnStyle, background: "var(--danger)" } : primaryBtnStyle}
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    </div>
+  </div>
+);
+
+// ── Sections ─────────────────────────────────────────────────────────────────
+
+function SectionAppInfo() {
+  return (
+    <>
+      <SectionHead eyebrow="App" title="App info" subtitle="Read-only metadata about this Fieldcraft install." />
+      <Card>
+        <Row first name="Identity" desc="Used in deploy logs, support tickets, and API requests.">
+          <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", columnGap: 18, rowGap: 8, fontSize: 12 }}>
+            <span style={{ color: "var(--fg-3)" }}>App ID</span>
+            <span style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", color: "var(--fg-2)" }}>my.se.ai.fieldcraft</span>
+            <span style={{ color: "var(--fg-3)" }}>Version</span>
+            <span style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", color: "var(--fg-2)" }}>{APP_VERSION}</span>
+            <span style={{ color: "var(--fg-3)" }}>Environment</span>
+            <span style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", color: "var(--dt-blue-soft)" }}>{TENANT_HOST}</span>
+          </div>
+        </Row>
+      </Card>
+    </>
+  );
+}
+
+function SectionApiAccess({ draft, setDraft, saved }: { draft: Draft; setDraft: (d: Draft) => void; saved: Draft }) {
+  const apiUnsaved = (draft.settings.apiToken ?? "") !== (saved.settings.apiToken ?? "");
+  return (
+    <>
+      <SectionHead
+        eyebrow="App"
+        title="API access"
+        subtitle="Tokens Fieldcraft uses to talk to Dynatrace at ingest and query time."
+      />
+      <Card>
+        <Row
+          first
+          name="DT platform API token"
+          desc="Used by System Prompt Builder to fetch saved prompts via the Document API."
+        >
+          <SecretField
+            value={draft.settings.apiToken ?? ""}
+            onChange={(v) => setDraft({ ...draft, settings: { ...draft.settings, apiToken: v || undefined } })}
+            placeholder="dt0s01.XXXX…"
+            unsaved={apiUnsaved}
+            savedAt={saved.settings.apiToken ? "saved" : undefined}
+            scopesHint={
+              <>
+                Scopes: <span style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", color: "var(--fg-3)" }}>document.read, document.write</span>
+              </>
+            }
+          />
+        </Row>
+      </Card>
+    </>
+  );
+}
+
+function SectionAnthropic({
+  draft,
+  setDraft,
+  saved,
+  savedAnthropicAt,
+}: {
+  draft: Draft;
+  setDraft: (d: Draft) => void;
+  saved: Draft;
+  savedAnthropicAt: string | null;
+}) {
+  const keyUnsaved = draft.anthropicKey !== saved.anthropicKey;
+  const modelUnsaved = (draft.settings.anthropicModel ?? "") !== (saved.settings.anthropicModel ?? "");
+  const autoUnsaved = (draft.settings.autoRecommend ?? false) !== (saved.settings.autoRecommend ?? false);
+  return (
+    <>
+      <SectionHead
+        eyebrow="App"
+        title="Anthropic"
+        subtitle="Used at ingest time to enrich skills with context triggers and dependency analysis."
+      />
+      <Card>
+        <Row first name="Anthropic API key" desc="Stored in its own DT document, separate from general settings.">
+          <SecretField
+            value={draft.anthropicKey}
+            onChange={(v) => setDraft({ ...draft, anthropicKey: v })}
+            placeholder="sk-ant-api03-…"
+            unsaved={keyUnsaved}
+            savedAt={savedAnthropicAt ?? undefined}
+          />
+        </Row>
+        <Row
+          name="Model for enrichment"
+          desc="Two calls per ingest: one for context triggers, one for dependency analysis."
+          foot={<SaveFoot unsaved={modelUnsaved} />}
+        >
+          <NativeSelect
+            value={draft.settings.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL}
+            onChange={(v) => setDraft({ ...draft, settings: { ...draft.settings, anthropicModel: v } })}
+            options={ANTHROPIC_MODELS.map((m) => ({ value: m.id, label: m.label }))}
+          />
+        </Row>
+        <Row
+          name="Auto-recommend skills"
+          desc="Suggest relevant skills in the System Prompt builder as the user types. Debounces Tasks section changes — 2s delay."
+          foot={<SaveFoot unsaved={autoUnsaved} />}
+        >
+          <Toggle
+            on={draft.settings.autoRecommend ?? false}
+            onChange={(v) => setDraft({ ...draft, settings: { ...draft.settings, autoRecommend: v } })}
+            label={(draft.settings.autoRecommend ?? false) ? "Enabled" : "Disabled"}
+          />
+        </Row>
+      </Card>
+    </>
+  );
+}
+
+function SectionSkillWatcher({
+  assets,
+  loading,
+  downloadingId,
+  onDownload,
+}: {
+  assets: BinaryAsset[];
+  loading: boolean;
+  downloadingId: string | null;
+  onDownload: (asset: BinaryAsset) => void;
+}) {
+  const meta: Record<string, { os: string; rgb: string; iconRgb: string; icon: React.ReactNode }> = {
+    "skill-watcher-linux": { os: "Linux", rgb: RGB_AMBER, iconRgb: RGB_LIME, icon: IcnLinux },
+    "skill-watcher-windows": { os: "Windows", rgb: RGB_BLUE, iconRgb: RGB_BLUE, icon: IcnWindows },
+    "skill-watcher-config": { os: "Config", rgb: RGB_PURPLE, iconRgb: RGB_PURPLE, icon: IcnCog },
+  };
+  const ordered = ["skill-watcher-linux", "skill-watcher-windows", "skill-watcher-config"]
+    .map((n) => assets.find((a) => a.name === n))
+    .filter(Boolean) as BinaryAsset[];
+
+  return (
+    <>
+      <SectionHead
+        eyebrow="App"
+        title="skill_watcher"
+        subtitle="Standalone background tool that watches a directory for SKILL.md files and uploads new ones automatically. No runtime required — just the binary and a config file."
+        badge={<span style={chipStyle(RGB_GREEN)}>New</span>}
+      />
+      <Card>
+        <div style={{ padding: "18px 22px", display: "flex", flexDirection: "column", gap: 12 }}>
+          {loading ? (
+            <span style={{ fontSize: 13, color: "var(--fg-3)" }}>Loading…</span>
+          ) : ordered.length === 0 ? (
+            <span style={{ fontSize: 13, color: "var(--fg-3)" }}>No binaries found in storage.</span>
+          ) : (
+            ordered.map((asset) => {
+              const m = meta[asset.name];
+              if (!m) return null;
+              const isDownloading = downloadingId === asset.id;
               return (
                 <div
-                  key={key}
+                  key={asset.id}
                   style={{
-                    border: "1px solid var(--dt-color-border-default)",
-                    borderRadius: 4,
-                    overflow: "hidden",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 14,
+                    padding: "12px 14px",
+                    background: "var(--bg)",
+                    border: "1px solid var(--border)",
+                    borderRadius: 10,
                   }}
                 >
-                  <button
-                    onClick={() => setExpanded(isOpen ? null : key)}
+                  <span
                     style={{
-                      width: "100%",
-                      background: "var(--dt-color-background-base-default)",
-                      border: "none",
-                      cursor: "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 10,
-                      padding: "8px 12px",
-                      textAlign: "left",
+                      width: 32,
+                      height: 32,
+                      borderRadius: 8,
+                      background: rgba(m.iconRgb, 0.12),
+                      border: `1px solid ${rgba(m.iconRgb, 0.3)}`,
+                      color: `rgb(${m.iconRgb})`,
+                      display: "grid",
+                      placeItems: "center",
+                      flexShrink: 0,
                     }}
                   >
-                    <span style={{
-                      fontFamily: "monospace",
-                      fontSize: 11,
-                      fontWeight: 700,
-                      color: methodColor[method] ?? "#BEDF2A",
-                      textTransform: "uppercase",
-                      minWidth: 40,
-                    }}>
-                      {method}
-                    </span>
-                    <span style={{ fontFamily: "monospace", fontSize: 12, color: "#e0e8f0", flex: 1 }}>
-                      {path}
-                    </span>
-                    <span style={{ fontSize: 11, color: "#8fa8c0" }}>{op.summary}</span>
-                    <span style={{ fontSize: 10, color: "#8fa8c0" }}>{isOpen ? "▲" : "▼"}</span>
-                  </button>
-                  {isOpen && (
-                    <div style={{ padding: "8px 12px", borderTop: "1px solid var(--dt-color-border-default)", background: "var(--dt-color-background-container-default)" }}>
-                      <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>
-                        {op.description ?? op.summary}
-                      </Text>
+                    {m.icon}
+                  </span>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: 1 }}>
+                    <div style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", fontSize: 13, fontWeight: 600, color: "var(--fg)" }}>
+                      {asset.filename}
                     </div>
-                  )}
+                    <div style={{ display: "flex", gap: 10, fontSize: 11, color: "var(--fg-3)", alignItems: "center", flexWrap: "wrap" }}>
+                      <span style={chipStyle(m.rgb)}>{m.os}</span>
+                      <span>{asset.info}</span>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => onDownload(asset)}
+                    disabled={isDownloading}
+                    style={{ ...ghostBtnStyle, cursor: isDownloading ? "wait" : "pointer", opacity: isDownloading ? 0.7 : 1 }}
+                  >
+                    {IcnDownload}
+                    {isDownloading ? "Downloading…" : "Download"}
+                  </button>
                 </div>
               );
             })
           )}
-        </Flex>
-
-        {/* Sample curl */}
-        <Flex flexDirection="column" gap={4}>
-          <Text style={{ fontSize: 12, fontWeight: 600 }}>Submit a skill — example</Text>
-          <pre style={codeStyle}>{sampleCurl}</pre>
-        </Flex>
-
-        {/* Skill schema */}
-        <Flex flexDirection="column" gap={4}>
-          <button
-            onClick={() => setExpanded((v) => v === "schema" ? null : "schema")}
-            style={{ background: "none", border: "none", cursor: "pointer", textAlign: "left", padding: 0 }}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              fontSize: 11,
+              color: "var(--fg-3)",
+              padding: "10px 12px",
+              background: "var(--bg-2)",
+              border: "1px solid var(--border-soft)",
+              borderRadius: 8,
+            }}
           >
-            <Text style={{ fontSize: 12, fontWeight: 600, color: "#1496FF" }}>
-              {expanded === "schema" ? "▼" : "▶"} Skill JSON Schema
-            </Text>
-          </button>
-          {expanded === "schema" && (
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
-              <thead>
-                <tr>
-                  {["Field", "Type", "Description"].map((h) => (
-                    <th key={h} style={{ textAlign: "left", padding: "4px 8px", borderBottom: "1px solid var(--dt-color-border-default)", color: "var(--dt-color-text-secondary)", fontWeight: 500 }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(schemaProps).map(([field, def]) => (
-                  <tr key={field} style={{ borderBottom: "1px solid var(--dt-color-border-default)" }}>
-                    <td style={{ padding: "3px 8px", fontFamily: "monospace", color: "#1496FF" }}>{field}</td>
-                    <td style={{ padding: "3px 8px", fontFamily: "monospace", color: "#BEDF2A" }}>{def.type}{def.format ? ` (${def.format})` : ""}</td>
-                    <td style={{ padding: "3px 8px", color: "var(--dt-color-text-secondary)" }}>{def.description ?? ""}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </Flex>
-      </Flex>
-    </Panel>
+            <span style={{ color: "var(--dt-blue)" }}>{IcnInfo}</span>
+            <span>
+              Edit{" "}
+              <span style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", color: "var(--fg-2)" }}>skill_watcher.toml</span>{" "}
+              with your directory and token, then run the binary.
+            </span>
+            {(() => {
+              const cfg = ordered.find((a) => a.name === "skill-watcher-config");
+              if (!cfg) return null;
+              return (
+                <button
+                  onClick={() => onDownload(cfg)}
+                  disabled={downloadingId === cfg.id}
+                  style={{
+                    marginLeft: "auto",
+                    background: "transparent",
+                    border: "none",
+                    padding: 0,
+                    color: "var(--dt-blue-soft)",
+                    cursor: downloadingId === cfg.id ? "wait" : "pointer",
+                    fontSize: 11,
+                  }}
+                >
+                  Config reference →
+                </button>
+              );
+            })()}
+          </div>
+        </div>
+      </Card>
+    </>
   );
 }
 
-export const SettingsPage = () => {
-  const [settings, setSettings] = useState<AppSettings>(defaultSettings());
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [newSource, setNewSource] = useState("");
-  const [showToken, setShowToken] = useState(false);
-  const [anthropicKey, setAnthropicKey] = useState("");
-  const [showAnthropicKey, setShowAnthropicKey] = useState(false);
-  const [savingAnthropicKey, setSavingAnthropicKey] = useState(false);
+type CodeLang = "curl" | "ts" | "py";
 
-  const [categories, setCategories] = useState<CategoryEntry[]>([]);
-  const [categoriesLoading, setCategoriesLoading] = useState(true);
-  const [newCategory, setNewCategory] = useState("");
-  const [newPlatform, setNewPlatform] = useState("");
-  const [bulkVisibilityProgress, setBulkVisibilityProgress] = useState<{ done: number; total: number } | null>(null);
+const PH_ID = "<doc-id>";
+const PH_VERSION = "<version>";
+const Q_OLV = "optimisticLockingVersion";
+const SKILL_FILTER = "type == 'se-ai-fieldcraft-skill'";
 
-  const [binaryAssets, setBinaryAssets] = useState<BinaryAsset[]>([]);
-  const [binaryAssetsLoading, setBinaryAssetsLoading] = useState(true);
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+function codeSamples(method: string, path: string, tenantHost: string): Record<CodeLang, string> {
+  const base = `https://${tenantHost}`;
+  const url = `${base}${path}`;
+  const key = `${method.toUpperCase()} ${path}`;
+  switch (key) {
+    case "POST /platform/document/v1/documents":
+      return {
+        curl: `# Create a skill document
+curl -X POST "${url}" \\
+  -H "Authorization: Api-Token <your-platform-token>" \\
+  -F 'metadata={"name":"my-skill","type":"se-ai-fieldcraft-skill","description":"Short description"}' \\
+  -F 'content=@skill.json;type=application/json'`,
+        ts: `// POST a skill
+const body = new FormData();
+body.append("metadata", JSON.stringify({
+  name: "my-skill",
+  type: "se-ai-fieldcraft-skill",
+  description: "Short description",
+}));
+body.append("content", new Blob([JSON.stringify(skill)], { type: "application/json" }));
 
-  useEffect(() => {
-    loadSettings()
-      .then(setSettings)
-      .catch((e) => console.error("[Settings] load:", e))
-      .finally(() => setLoading(false));
+const res = await fetch("${url}", {
+  method: "POST",
+  headers: { Authorization: \`Api-Token \${token}\` },
+  body,
+});`,
+        py: `# POST a skill
+import json, requests
 
-    loadAnthropicKey()
-      .then((k) => setAnthropicKey(k ?? ""))
-      .catch((e) => console.error("[Settings] anthropic key load:", e));
+files = {
+    "metadata": (None, json.dumps({
+        "name": "my-skill",
+        "type": "se-ai-fieldcraft-skill",
+        "description": "Short description",
+    })),
+    "content": ("skill.json", json.dumps(skill), "application/json"),
+}
 
-    listBinaryAssets()
-      .then(setBinaryAssets)
-      .catch((e) => console.error("[Settings] binary assets load:", e))
-      .finally(() => setBinaryAssetsLoading(false));
+r = requests.post(
+    "${url}",
+    headers={"Authorization": f"Api-Token {token}"},
+    files=files,
+)`,
+      };
+    case "GET /platform/document/v1/documents":
+      return {
+        curl: `# List skill documents
+curl --get --data-urlencode "filter=${SKILL_FILTER}" \\
+  -H "Authorization: Api-Token <your-platform-token>" \\
+  "${url}"`,
+        ts: `const res = await fetch(
+  \`${url}?filter=\${encodeURIComponent("${SKILL_FILTER}")}\`,
+  { headers: { Authorization: \`Api-Token \${token}\` } },
+);
+const { documents, nextPageKey } = await res.json();`,
+        py: `import requests
 
-    Promise.all([listSkills(), loadSettings()])
-      .then(([skills, s]) => {
-        const counts = new Map<string, number>();
-        for (const skill of skills) {
-          const cat = skill.category || "General";
-          counts.set(cat, (counts.get(cat) ?? 0) + 1);
-        }
-        // Merge custom categories with 0 count if not already present
-        for (const cat of s.customCategories ?? []) {
-          if (!counts.has(cat)) counts.set(cat, 0);
-        }
-        const entries = Array.from(counts.entries())
-          .sort((a, b) => b[1] - a[1])
-          .map(([name, count]) => ({ name, count, editing: false, editValue: name, saving: false }));
-        setCategories(entries);
-      })
-      .catch((e) => console.error("[Settings] categories load:", e))
-      .finally(() => setCategoriesLoading(false));
-  }, []);
+r = requests.get(
+    "${url}",
+    params={"filter": "${SKILL_FILTER}"},
+    headers={"Authorization": f"Api-Token {token}"},
+)
+data = r.json()`,
+      };
+    case "GET /platform/document/v1/documents/{id}/content":
+      return {
+        curl: `# Fetch skill content
+curl "${url.replace("{id}", PH_ID)}" \\
+  -H "Authorization: Api-Token <your-platform-token>"`,
+        ts: `const res = await fetch(
+  \`${base}/platform/document/v1/documents/\${id}/content\`,
+  { headers: { Authorization: \`Api-Token \${token}\` } },
+);
+const skill = await res.json();`,
+        py: `import requests
 
-  const handleSave = async () => {
-    setSaving(true);
-    setSaved(false);
+r = requests.get(
+    f"${base}/platform/document/v1/documents/{id}/content",
+    headers={"Authorization": f"Api-Token {token}"},
+)
+skill = r.json()`,
+      };
+    case "PUT /platform/document/v1/documents/{id}/content":
+      return {
+        curl: `# Update skill content (requires ${Q_OLV})
+curl -X PUT "${url.replace("{id}", PH_ID)}?${Q_OLV}=${PH_VERSION}" \\
+  -H "Authorization: Api-Token <your-platform-token>" \\
+  -F 'content=@skill.json;type=application/json'`,
+        ts: `const body = new FormData();
+body.append("content", new Blob([JSON.stringify(skill)], { type: "application/json" }));
+
+await fetch(
+  \`${base}/platform/document/v1/documents/\${id}/content?${Q_OLV}=\${version}\`,
+  { method: "PUT", headers: { Authorization: \`Api-Token \${token}\` }, body },
+);`,
+        py: `import json, requests
+
+files = {"content": ("skill.json", json.dumps(skill), "application/json")}
+r = requests.put(
+    f"${base}/platform/document/v1/documents/{id}/content",
+    params={"${Q_OLV}": version},
+    headers={"Authorization": f"Api-Token {token}"},
+    files=files,
+)`,
+      };
+    case "DELETE /platform/document/v1/documents/{id}":
+      return {
+        curl: `# Delete a skill (requires ${Q_OLV})
+curl -X DELETE "${url.replace("{id}", PH_ID)}?${Q_OLV}=${PH_VERSION}" \\
+  -H "Authorization: Api-Token <your-platform-token>"`,
+        ts: `await fetch(
+  \`${base}/platform/document/v1/documents/\${id}?${Q_OLV}=\${version}\`,
+  { method: "DELETE", headers: { Authorization: \`Api-Token \${token}\` } },
+);`,
+        py: `import requests
+
+r = requests.delete(
+    f"${base}/platform/document/v1/documents/{id}",
+    params={"${Q_OLV}": version},
+    headers={"Authorization": f"Api-Token {token}"},
+)`,
+      };
+    default:
+      return { curl: `# ${key}\n# ${url}`, ts: `// ${key}\n// ${url}`, py: `# ${key}\n# ${url}` };
+  }
+}
+
+const CodeTabs: React.FC<{ samples: Record<CodeLang, string> }> = ({ samples }) => {
+  const [lang, setLang] = useState<CodeLang>("curl");
+  const [copied, setCopied] = useState(false);
+  const labels: Record<CodeLang, string> = { curl: "curl", ts: "TypeScript", py: "Python" };
+  const copy = () => {
     try {
-      await saveSettings(settings);
-      setSaved(true);
-      setError(null);
-      setTimeout(() => setSaved(false), 3000);
-    } catch (e) {
-      setError(`Save failed: ${String(e)}`);
-    } finally {
-      setSaving(false);
+      void navigator.clipboard?.writeText(samples[lang]);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch (err) {
+      console.error("[Settings] clipboard write failed:", err);
     }
   };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 2, borderBottom: "1px solid var(--border-soft)" }}>
+        {(["curl", "ts", "py"] as CodeLang[]).map((l) => {
+          const active = lang === l;
+          return (
+            <button
+              key={l}
+              onClick={() => setLang(l)}
+              style={{
+                background: "transparent",
+                border: "none",
+                borderBottom: `2px solid ${active ? "var(--dt-purple)" : "transparent"}`,
+                color: active ? "var(--fg)" : "var(--fg-3)",
+                padding: "8px 12px",
+                fontSize: 12,
+                fontWeight: active ? 600 : 500,
+                cursor: "pointer",
+              }}
+            >
+              {labels[l]}
+            </button>
+          );
+        })}
+        <button onClick={copy} style={{ ...pillBtnStyleSm, marginLeft: "auto" }}>
+          {IcnCopy}
+          {copied ? "Copied ✓" : "Copy"}
+        </button>
+      </div>
+      <pre
+        style={{
+          margin: 0,
+          padding: "12px 14px",
+          fontFamily: "'IBM Plex Mono', ui-monospace, monospace",
+          fontSize: 12,
+          color: "var(--fg-2)",
+          background: "var(--bg)",
+          overflowX: "auto",
+          lineHeight: 1.55,
+          whiteSpace: "pre",
+        }}
+      >
+        {samples[lang]}
+      </pre>
+    </div>
+  );
+};
+
+function SectionApiReference() {
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const paths = SKILL_API_SPEC.paths as Record<string, Record<string, { summary: string; description?: string }>>;
+  const schemaProps = SKILL_API_SPEC.components.schemas.Skill.properties as Record<
+    string,
+    { type: string; description?: string; format?: string }
+  >;
+  const verbColor: Record<string, string> = {
+    get: RGB_BLUE,
+    post: RGB_GREEN,
+    put: RGB_AMBER,
+    delete: RGB_DANGER,
+  };
+
+  return (
+    <>
+      <SectionHead
+        eyebrow="App"
+        title="API reference"
+        subtitle="OpenAPI spec for programmatically submitting SKILL.md files to this app."
+        right={
+          <button onClick={() => downloadOpenApiSpec(TENANT_HOST.split(".")[0])} style={ghostBtnStyle}>
+            {IcnDownload}
+            Download OpenAPI Spec
+          </button>
+        }
+      />
+      <Card>
+        <Row first name="Base URL" desc="All endpoints are rooted here.">
+          <div style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", fontSize: 13, color: "var(--dt-blue-soft)" }}>
+            https://{TENANT_HOST}
+          </div>
+          <div style={{ display: "flex", gap: 14, fontSize: 11, color: "var(--fg-3)" }}>
+            <span>
+              Auth: <span style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", color: "var(--dt-lime)" }}>Api-Token</span>
+            </span>
+            <span>
+              Doc type: <span style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", color: "var(--dt-blue)" }}>se-ai-fieldcraft-skill</span>
+            </span>
+          </div>
+        </Row>
+        <Row name="Endpoints" desc="Click a row to inspect summary and description.">
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            {Object.entries(paths).map(([path, methods]) =>
+              Object.entries(methods).map(([method, op]) => {
+                const key = `${method}:${path}`;
+                const isOpen = expanded === key;
+                const verb = method.toLowerCase();
+                const rgb = verbColor[verb] ?? RGB_BLUE;
+                return (
+                  <div key={key} style={{ border: "1px solid var(--border-soft)", borderRadius: 8, background: "var(--bg)" }}>
+                    <button
+                      onClick={() => setExpanded(isOpen ? null : key)}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 12,
+                        padding: "10px 12px",
+                        background: "transparent",
+                        border: "none",
+                        cursor: "pointer",
+                        textAlign: "left",
+                      }}
+                    >
+                      <span style={{ ...chipStyle(rgb), minWidth: 60, justifyContent: "center" }}>{verb}</span>
+                      <span style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", fontSize: 12, color: "var(--fg)", flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {path.replace(/{([^}]+)}/g, (_, p) => `{${p}}`)}
+                      </span>
+                      <span style={{ fontSize: 11, color: "var(--fg-3)" }}>{op.summary}</span>
+                      <span style={{ fontSize: 10, color: "var(--fg-mute)" }}>{isOpen ? "▲" : "▼"}</span>
+                    </button>
+                    {isOpen && (
+                      <div style={{ borderTop: "1px solid var(--border-soft)", display: "flex", flexDirection: "column" }}>
+                        <div style={{ padding: "10px 14px", fontSize: 12, color: "var(--fg-2)", lineHeight: 1.5 }}>
+                          {op.description ?? op.summary}
+                        </div>
+                        <CodeTabs samples={codeSamples(verb, path, TENANT_HOST)} />
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </Row>
+        <Row name="Skill JSON schema" desc="Required fields for POST /documents.">
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
+            <thead>
+              <tr>
+                {["Field", "Type", "Description"].map((h) => (
+                  <th
+                    key={h}
+                    style={{
+                      textAlign: "left",
+                      padding: "6px 8px",
+                      borderBottom: "1px solid var(--border-soft)",
+                      color: "var(--fg-mute)",
+                      fontWeight: 600,
+                      fontSize: 10,
+                      letterSpacing: "0.1em",
+                      textTransform: "uppercase",
+                    }}
+                  >
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries(schemaProps).map(([field, def]) => (
+                <tr key={field} style={{ borderBottom: "1px solid var(--border-soft)" }}>
+                  <td style={{ padding: "5px 8px", fontFamily: "'IBM Plex Mono', ui-monospace, monospace", color: "var(--dt-blue)" }}>{field}</td>
+                  <td style={{ padding: "5px 8px", fontFamily: "'IBM Plex Mono', ui-monospace, monospace", color: "var(--dt-lime)" }}>
+                    {def.type}
+                    {def.format ? ` (${def.format})` : ""}
+                  </td>
+                  <td style={{ padding: "5px 8px", color: "var(--fg-3)" }}>{def.description ?? ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Row>
+      </Card>
+    </>
+  );
+}
+
+function SectionSources({
+  draft,
+  setDraft,
+  saved,
+  setSaved,
+  skillCountsBySource,
+  setSkillCountsBySource,
+}: {
+  draft: Draft;
+  setDraft: (d: Draft) => void;
+  saved: Draft;
+  setSaved: (d: Draft) => void;
+  skillCountsBySource: Record<string, number>;
+  setSkillCountsBySource: React.Dispatch<React.SetStateAction<Record<string, number>>>;
+}) {
+  const [newSource, setNewSource] = useState("");
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [editingSource, setEditingSource] = useState<string | null>(null);
+  const [editValue, setEditValue] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const pathRefs = React.useRef<Record<string, HTMLInputElement | null>>({});
+  const sanitizePath = (raw: string) => raw.replace(/[`<>${}|;&]/g, "").slice(0, 256);
 
   const addSource = () => {
     const trimmed = newSource.trim();
     if (!trimmed) return;
-    if (settings.sources.some((s) => s.toLowerCase() === trimmed.toLowerCase())) {
-      setError(`"${trimmed}" already exists in the source list.`);
-      return;
-    }
-    setSettings(normalizeSettings({ ...settings, sources: [...settings.sources, trimmed] }));
+    if (draft.settings.sources.some((s) => s.toLowerCase() === trimmed.toLowerCase())) return;
+    setDraft({
+      ...draft,
+      settings: normalizeSettings({ ...draft.settings, sources: [...draft.settings.sources, trimmed] }),
+    });
     setNewSource("");
-    setError(null);
   };
-
   const removeSource = (name: string) => {
     if ((PROTECTED_SOURCES as readonly string[]).includes(name)) return;
-    setSettings(normalizeSettings({ ...settings, sources: settings.sources.filter((s) => s !== name) }));
+    setDraft({
+      ...draft,
+      settings: normalizeSettings({ ...draft.settings, sources: draft.settings.sources.filter((s) => s !== name) }),
+    });
+    setOpenMenu(null);
   };
-
-  const sanitizePath = (raw: string) =>
-    raw.replace(/[`<>${}|;&]/g, "").slice(0, 256);
-
   const setSourcePath = (name: string, path: string) => {
-    setSettings({
-      ...settings,
-      sourcePaths: { ...(settings.sourcePaths ?? {}), [name]: sanitizePath(path) },
+    setDraft({
+      ...draft,
+      settings: { ...draft.settings, sourcePaths: { ...(draft.settings.sourcePaths ?? {}), [name]: sanitizePath(path) } },
     });
   };
+
+  const viewPath = (name: string) => {
+    const path = (draft.settings.sourcePaths ?? {})[name] ?? "";
+    try {
+      void navigator.clipboard?.writeText(path || "(no path)");
+      setCopiedPath(name);
+      setTimeout(() => setCopiedPath((p) => (p === name ? null : p)), 1500);
+    } catch (err) {
+      console.error("[Settings] clipboard write failed:", err);
+    }
+    setOpenMenu(null);
+  };
+
+  const startChangePath = (name: string) => {
+    setOpenMenu(null);
+    setTimeout(() => pathRefs.current[name]?.focus(), 0);
+  };
+
+  const startRename = (name: string) => {
+    if ((PROTECTED_SOURCES as readonly string[]).includes(name)) return;
+    setEditingSource(name);
+    setEditValue(name);
+    setOpenMenu(null);
+  };
+
+  const cancelRename = () => {
+    setEditingSource(null);
+    setEditValue("");
+  };
+
+  const applyRename = async (oldName: string) => {
+    const newName = editValue.trim();
+    if (!newName || newName === oldName) {
+      cancelRename();
+      return;
+    }
+    if (draft.settings.sources.some((s) => s.toLowerCase() === newName.toLowerCase() && s !== oldName)) {
+      cancelRename();
+      return;
+    }
+    setRenaming(true);
+    try {
+      // Build the renamed settings on top of `saved` so this becomes an
+      // atomic, self-contained save (other unsaved fields stay in draft).
+      const renamedSources = saved.settings.sources.map((s) => (s === oldName ? newName : s));
+      const renamedPaths: Record<string, string> = { ...(saved.settings.sourcePaths ?? {}) };
+      if (oldName in renamedPaths) {
+        renamedPaths[newName] = renamedPaths[oldName];
+        delete renamedPaths[oldName];
+      }
+      const renamedDefaultSource = saved.settings.defaultSource === oldName ? newName : saved.settings.defaultSource;
+      const renamedSaved: AppSettings = normalizeSettings({
+        ...saved.settings,
+        sources: renamedSources,
+        sourcePaths: renamedPaths,
+        defaultSource: renamedDefaultSource,
+      });
+
+      const skills = await listSkills();
+      const toUpdate = skills.filter((s) => s.source === oldName);
+      await Promise.all(toUpdate.map((s) => patchSkill({ ...s, source: newName })));
+      await saveSettings(renamedSaved);
+
+      setSaved({ ...saved, settings: renamedSaved });
+
+      // Apply rename on draft too, preserving any other unsaved edits.
+      const draftSources = draft.settings.sources.map((s) => (s === oldName ? newName : s));
+      const draftPaths: Record<string, string> = { ...(draft.settings.sourcePaths ?? {}) };
+      if (oldName in draftPaths) {
+        draftPaths[newName] = draftPaths[oldName];
+        delete draftPaths[oldName];
+      }
+      const draftDefaultSource = draft.settings.defaultSource === oldName ? newName : draft.settings.defaultSource;
+      setDraft({
+        ...draft,
+        settings: normalizeSettings({
+          ...draft.settings,
+          sources: draftSources,
+          sourcePaths: draftPaths,
+          defaultSource: draftDefaultSource,
+        }),
+      });
+
+      setSkillCountsBySource((prev) => {
+        const next = { ...prev };
+        if (oldName in next) {
+          next[newName] = (next[newName] ?? 0) + next[oldName];
+          delete next[oldName];
+        }
+        return next;
+      });
+    } finally {
+      setRenaming(false);
+      cancelRename();
+    }
+  };
+
+  return (
+    <>
+      <SectionHead
+        eyebrow="Content"
+        title="Source categories"
+        subtitle="Add or remove categories shown in the upload dropdown. Built-in sources cannot be removed."
+      />
+      <Card>
+        {draft.settings.sources.map((src, i) => {
+          const isProtected = (PROTECTED_SOURCES as readonly string[]).includes(src);
+          const path = (draft.settings.sourcePaths ?? {})[src] ?? "";
+          const placeholder = !path;
+          const count = skillCountsBySource[src] ?? 0;
+          const isEditing = editingSource === src;
+          if (isEditing) {
+            return (
+              <div
+                key={src}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 14,
+                  padding: "14px 22px",
+                  borderTop: i === 0 ? "none" : "1px solid var(--border-soft)",
+                }}
+              >
+                <span style={{ color: "var(--fg-3)" }}>{IcnFolder}</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <TextField
+                    value={editValue}
+                    onChange={setEditValue}
+                    placeholder="New name"
+                  />
+                </div>
+                <span style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", fontSize: 11, color: "var(--fg-3)", flexShrink: 0 }}>
+                  {count} skill{count !== 1 ? "s" : ""}
+                </span>
+                <button onClick={() => void applyRename(src)} disabled={renaming} style={primaryBtnStyle}>
+                  {renaming ? "Saving…" : "Save"}
+                </button>
+                <button onClick={cancelRename} disabled={renaming} style={ghostBtnStyle}>
+                  Cancel
+                </button>
+              </div>
+            );
+          }
+          return (
+            <div
+              key={src}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 14,
+                padding: "14px 22px",
+                borderTop: i === 0 ? "none" : "1px solid var(--border-soft)",
+                position: "relative",
+              }}
+            >
+              <span style={{ color: "var(--fg-3)" }}>{IcnFolder}</span>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, flex: 1 }}>
+                <span style={{ fontSize: 13, fontWeight: 600, display: "flex", alignItems: "center", gap: 8, color: "var(--fg)" }}>
+                  {src}
+                  {isProtected ? <span style={chipStyle(RGB_LIME)}>Built-in</span> : <span style={chipStyle(RGB_GREEN)}>User</span>}
+                  {copiedPath === src && (
+                    <span style={{ fontSize: 11, color: "var(--dt-green)" }}>Copied path ✓</span>
+                  )}
+                </span>
+                <input
+                  ref={(el) => { pathRefs.current[src] = el; }}
+                  value={path}
+                  onChange={(e) => setSourcePath(src, e.target.value)}
+                  placeholder="~/claude/skills/claude-code"
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    outline: "none",
+                    color: placeholder ? "var(--fg-mute)" : "var(--fg-3)",
+                    fontFamily: "'IBM Plex Mono', ui-monospace, monospace",
+                    fontSize: 11,
+                    padding: 0,
+                    minWidth: 0,
+                  }}
+                />
+              </div>
+              <span style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", fontSize: 11, color: "var(--fg-3)", flexShrink: 0 }}>
+                {count} skill{count !== 1 ? "s" : ""}
+              </span>
+              <button
+                onClick={() => setOpenMenu(openMenu === src ? null : src)}
+                title="More"
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 6,
+                  border: "1px solid var(--border)",
+                  background: "transparent",
+                  color: "var(--fg-3)",
+                  display: "grid",
+                  placeItems: "center",
+                  cursor: "pointer",
+                }}
+              >
+                ⋯
+              </button>
+              {openMenu === src && (
+                <div
+                  style={{
+                    position: "absolute",
+                    right: 22,
+                    top: "calc(100% - 6px)",
+                    background: "var(--bg-1)",
+                    border: "1px solid var(--border)",
+                    borderRadius: 8,
+                    padding: 4,
+                    zIndex: 10,
+                    boxShadow: "0 8px 24px rgba(0, 0, 0, 0.5)",
+                    minWidth: 160,
+                    display: "flex",
+                    flexDirection: "column",
+                  }}
+                >
+                  <button onClick={() => viewPath(src)} style={menuItemStyle}>
+                    {IcnEye}
+                    View path
+                  </button>
+                  {!isProtected && (
+                    <button onClick={() => startRename(src)} style={menuItemStyle}>
+                      {IcnPencil}
+                      Rename
+                    </button>
+                  )}
+                  {!isProtected && (
+                    <button onClick={() => startChangePath(src)} style={menuItemStyle}>
+                      {IcnFolder}
+                      Change path
+                    </button>
+                  )}
+                  {!isProtected && (
+                    <>
+                      <div style={{ height: 1, background: "var(--border-soft)", margin: "4px 0" }} />
+                      <button
+                        onClick={() => removeSource(src)}
+                        style={{ ...menuItemStyle, color: "var(--danger)" }}
+                      >
+                        {IcnTrash}
+                        Remove
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        <Row name="Add a source category" desc="Optional path. Without a path, the source is selection-only.">
+          <div style={{ display: "flex", gap: 8 }}>
+            <div style={{ flex: 1 }}>
+              <TextField
+                value={newSource}
+                onChange={setNewSource}
+                placeholder="e.g. MCP Plugin"
+              />
+            </div>
+            <button onClick={addSource} style={ghostBtnStyle}>
+              {IcnPlus}
+              Add
+            </button>
+          </div>
+        </Row>
+      </Card>
+    </>
+  );
+}
+
+interface CategoryEntry {
+  name: string;
+  count: number;
+}
+function SectionSkillCategories({
+  categories,
+  setCategories,
+  draft,
+  setDraft,
+}: {
+  categories: CategoryEntry[];
+  setCategories: React.Dispatch<React.SetStateAction<CategoryEntry[]>>;
+  draft: Draft;
+  setDraft: (d: Draft) => void;
+}) {
+  const [newCategory, setNewCategory] = useState("");
+  const [editingName, setEditingName] = useState<string | null>(null);
+  const [editValue, setEditValue] = useState("");
+  const [savingRename, setSavingRename] = useState(false);
 
   const addCategory = () => {
     const trimmed = newCategory.trim();
     if (!trimmed) return;
     if (categories.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())) return;
-    setCategories((prev) => [...prev, { name: trimmed, count: 0, editing: false, editValue: trimmed, saving: false }]);
-    const updated = normalizeSettings({ ...settings, customCategories: [...(settings.customCategories ?? []), trimmed] });
-    setSettings(updated);
-    saveSettings(updated).catch((e) => console.error("[Settings] save customCategories:", e));
+    setCategories((prev) => [...prev, { name: trimmed, count: 0 }]);
+    setDraft({
+      ...draft,
+      settings: normalizeSettings({
+        ...draft.settings,
+        customCategories: [...(draft.settings.customCategories ?? []), trimmed],
+      }),
+    });
     setNewCategory("");
   };
 
-  const addPlatform = () => {
-    const trimmed = newPlatform.trim();
-    if (!trimmed) return;
-    if ((settings.customPlatforms ?? []).some((p) => p.toLowerCase() === trimmed.toLowerCase())) return;
-    const updated = normalizeSettings({ ...settings, customPlatforms: [...(settings.customPlatforms ?? []), trimmed] });
-    setSettings(updated);
-    saveSettings(updated).catch((e) => console.error("[Settings] save customPlatforms:", e));
-    setNewPlatform("");
+  const startEdit = (name: string) => {
+    setEditingName(name);
+    setEditValue(name);
   };
-
-  const removePlatform = (name: string) => {
-    const updated = normalizeSettings({ ...settings, customPlatforms: (settings.customPlatforms ?? []).filter((p) => p !== name) });
-    setSettings(updated);
-    saveSettings(updated).catch((e) => console.error("[Settings] save customPlatforms:", e));
-  };
-
-  const startEdit = (name: string) =>
-    setCategories((prev) => prev.map((c) => c.name === name ? { ...c, editing: true, editValue: c.name } : c));
-
-  const cancelEdit = (name: string) =>
-    setCategories((prev) => prev.map((c) => c.name === name ? { ...c, editing: false, editValue: c.name } : c));
-
-  const setEditValue = (name: string, value: string) =>
-    setCategories((prev) => prev.map((c) => c.name === name ? { ...c, editValue: value } : c));
 
   const applyRename = async (oldName: string) => {
-    const entry = categories.find((c) => c.name === oldName);
-    if (!entry) return;
-    const newName = entry.editValue.trim();
+    const newName = editValue.trim();
     if (!newName || newName === oldName) {
-      cancelEdit(oldName);
+      setEditingName(null);
       return;
     }
-    setCategories((prev) => prev.map((c) => c.name === oldName ? { ...c, saving: true } : c));
+    setSavingRename(true);
     try {
       const skills = await listSkills();
       const toUpdate = skills.filter((s) => (s.category || "General") === oldName);
       await Promise.all(toUpdate.map((s) => patchSkill({ ...s, category: newName })));
-      setCategories((prev) =>
-        prev.map((c) => c.name === oldName ? { ...c, name: newName, editValue: newName, editing: false, saving: false } : c)
-      );
-    } catch (e) {
-      console.error("[Settings] rename category:", e);
-      setCategories((prev) => prev.map((c) => c.name === oldName ? { ...c, saving: false } : c));
+      setCategories((prev) => prev.map((c) => (c.name === oldName ? { ...c, name: newName } : c)));
+    } finally {
+      setSavingRename(false);
+      setEditingName(null);
     }
   };
 
   return (
-    <Flex flexDirection="column" padding={24} gap={20} style={{ maxWidth: 720 }}>
-      <PageTitle title="Settings" />
+    <>
+      <SectionHead
+        eyebrow="Content"
+        title="Skill categories"
+        subtitle="Rename a category to update all skills assigned to it."
+      />
+      <Card>
+        {categories.length === 0 ? (
+          <Row first name="No categories" desc="Upload skills first or add one below.">
+            <span style={{ fontSize: 13, color: "var(--fg-3)" }}>—</span>
+          </Row>
+        ) : (
+          categories.map((cat, i) => (
+            <div
+              key={cat.name}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 14,
+                padding: "12px 22px",
+                borderTop: i === 0 ? "none" : "1px solid var(--border-soft)",
+              }}
+            >
+              {editingName === cat.name ? (
+                <>
+                  <div style={{ flex: 1 }}>
+                    <TextField value={editValue} onChange={setEditValue} />
+                  </div>
+                  <span style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", fontSize: 11, color: "var(--fg-3)" }}>
+                    {cat.count} skill{cat.count !== 1 ? "s" : ""}
+                  </span>
+                  <button onClick={() => applyRename(cat.name)} disabled={savingRename} style={primaryBtnStyle}>
+                    {savingRename ? "Saving…" : "Save"}
+                  </button>
+                  <button onClick={() => setEditingName(null)} disabled={savingRename} style={ghostBtnStyle}>
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span style={{ fontSize: 13, color: "var(--fg)", flex: 1 }}>{cat.name}</span>
+                  <span style={{ fontFamily: "'IBM Plex Mono', ui-monospace, monospace", fontSize: 11, color: "var(--fg-3)" }}>
+                    {cat.count} skill{cat.count !== 1 ? "s" : ""}
+                  </span>
+                  <button onClick={() => startEdit(cat.name)} style={ghostBtnStyle}>
+                    {IcnPencil}
+                    Rename
+                  </button>
+                </>
+              )}
+            </div>
+          ))
+        )}
+        <Row name="Add a skill category" desc="Becomes selectable when uploading new skills.">
+          <div style={{ display: "flex", gap: 8 }}>
+            <div style={{ flex: 1 }}>
+              <TextField value={newCategory} onChange={setNewCategory} placeholder="e.g. Scripting" />
+            </div>
+            <button onClick={addCategory} style={ghostBtnStyle}>
+              {IcnPlus}
+              Add
+            </button>
+          </div>
+        </Row>
+      </Card>
+    </>
+  );
+}
 
-      {loading ? (
-        <ProgressBar aria-label="Loading settings…" />
-      ) : (
-        <>
-          <Section title="App Info" />
-          <Panel title="Identity" accentColor="#9C67D7">
-            <Flex flexDirection="column" gap={8}>
-              <Flex gap={16}>
-                <Text style={{ fontWeight: 600, minWidth: 140 }}>App ID</Text>
-                <Text color="secondary" style={{ fontFamily: "monospace", fontSize: 13 }}>
-                  my.se.ai.fieldcraft
-                </Text>
-              </Flex>
-              <Flex gap={16}>
-                <Text style={{ fontWeight: 600, minWidth: 140 }}>Version</Text>
-                <Text color="secondary">0.25.0</Text>
-              </Flex>
-              <Flex gap={16}>
-                <Text style={{ fontWeight: 600, minWidth: 140 }}>DT Environment</Text>
-                <Text color="secondary" style={{ fontFamily: "monospace", fontSize: 13 }}>
-                  qof78400.apps.dynatrace.com
-                </Text>
-              </Flex>
-            </Flex>
-          </Panel>
+function SectionPlatforms({ draft, setDraft }: { draft: Draft; setDraft: (d: Draft) => void }) {
+  const [newPlatform, setNewPlatform] = useState("");
 
-          <Section title="API Access" />
-          <Panel
-            title="DT Platform API token"
-            subtitle="Used by System Prompt Builder to fetch saved prompts via the Dynatrace Document API."
-            accentColor="#9C67D7"
+  const addPlatform = () => {
+    const trimmed = newPlatform.trim();
+    if (!trimmed) return;
+    if ((draft.settings.customPlatforms ?? []).some((p) => p.toLowerCase() === trimmed.toLowerCase())) return;
+    setDraft({
+      ...draft,
+      settings: normalizeSettings({
+        ...draft.settings,
+        customPlatforms: [...(draft.settings.customPlatforms ?? []), trimmed],
+      }),
+    });
+    setNewPlatform("");
+  };
+  const removePlatform = (name: string) => {
+    setDraft({
+      ...draft,
+      settings: normalizeSettings({
+        ...draft.settings,
+        customPlatforms: (draft.settings.customPlatforms ?? []).filter((p) => p !== name),
+      }),
+    });
+  };
+
+  const platforms = draft.settings.customPlatforms ?? [];
+
+  return (
+    <>
+      <SectionHead
+        eyebrow="Content"
+        title="Skill platforms"
+        subtitle="Platforms are the second taxonomy dimension (e.g. AWS, Kubernetes, Java). Applied per skill alongside category."
+      />
+      <Card>
+        {platforms.length === 0 ? (
+          <Row first name="No platforms" desc="Add one below to start tagging skills.">
+            <span style={{ fontSize: 13, color: "var(--fg-3)" }}>—</span>
+          </Row>
+        ) : (
+          platforms.map((p, i) => (
+            <div
+              key={p}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 14,
+                padding: "12px 22px",
+                borderTop: i === 0 ? "none" : "1px solid var(--border-soft)",
+              }}
+            >
+              <span style={{ fontSize: 13, color: "var(--fg)", flex: 1 }}>{p}</span>
+              <button onClick={() => removePlatform(p)} style={dangerGhostBtnStyle}>
+                {IcnTrash}
+                Remove
+              </button>
+            </div>
+          ))
+        )}
+        <Row name="Add a platform" desc="e.g. AWS, Kubernetes, Java">
+          <div style={{ display: "flex", gap: 8 }}>
+            <div style={{ flex: 1 }}>
+              <TextField value={newPlatform} onChange={setNewPlatform} placeholder="e.g. AWS" />
+            </div>
+            <button onClick={addPlatform} style={ghostBtnStyle}>
+              {IcnPlus}
+              Add
+            </button>
+          </div>
+        </Row>
+      </Card>
+    </>
+  );
+}
+
+function SectionVisibility({
+  draft,
+  setDraft,
+  saved,
+  bulkProgress,
+  onBulk,
+}: {
+  draft: Draft;
+  setDraft: (d: Draft) => void;
+  saved: Draft;
+  bulkProgress: { done: number; total: number } | null;
+  onBulk: (v: "public" | "private") => void;
+}) {
+  const [confirm, setConfirm] = useState<"public" | "private" | null>(null);
+  const visUnsaved = (draft.settings.documentVisibility ?? "private") !== (saved.settings.documentVisibility ?? "private");
+  return (
+    <>
+      <SectionHead
+        eyebrow="Content"
+        title="Document visibility"
+        subtitle="Whether new skills and prompts are private to you or shared across the tenant."
+      />
+      <Card>
+        <Row
+          first
+          name="Default visibility"
+          desc="Applies to new uploads only. Existing documents keep their current visibility."
+          foot={<SaveFoot unsaved={visUnsaved} />}
+        >
+          <Segmented
+            options={[
+              { value: "private", label: "Private", icon: IcnLock },
+              { value: "public", label: "Public", icon: IcnGlobe },
+            ]}
+            value={draft.settings.documentVisibility ?? "private"}
+            onChange={(v) => setDraft({ ...draft, settings: { ...draft.settings, documentVisibility: v as "public" | "private" } })}
+          />
+        </Row>
+        <Row
+          name="Bulk update existing"
+          desc="Destructive — flips every existing skill + prompt in this tenant. Requires confirmation."
+        >
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <button onClick={() => setConfirm("public")} disabled={!!bulkProgress} style={dangerGhostBtnStyle}>
+              Make all public
+            </button>
+            <button onClick={() => setConfirm("private")} disabled={!!bulkProgress} style={dangerGhostBtnStyle}>
+              Make all private
+            </button>
+            {bulkProgress && (
+              <span style={{ fontSize: 11, color: "var(--fg-3)" }}>
+                Updating… {bulkProgress.done} / {bulkProgress.total}
+              </span>
+            )}
+          </div>
+        </Row>
+      </Card>
+      {confirm && (
+        <ConfirmModal
+          title={`Make all documents ${confirm}`}
+          body={
+            <>
+              This will update <strong>every skill</strong> and the prompts blob in this tenant. The operation is not reversible per-document
+              without another bulk run.
+            </>
+          }
+          confirmLabel={`Make all ${confirm}`}
+          destructive
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => {
+            const v = confirm;
+            setConfirm(null);
+            onBulk(v);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function SectionUpload({ draft, setDraft, saved }: { draft: Draft; setDraft: (d: Draft) => void; saved: Draft }) {
+  const defaultSourceUnsaved = draft.settings.defaultSource !== saved.settings.defaultSource;
+  return (
+    <>
+      <SectionHead
+        eyebrow="Content"
+        title="Upload defaults"
+        subtitle="Pre-selects the source category when uploading new skills."
+      />
+      <Card>
+        <Row
+          first
+          name="Default skill source"
+          desc="Used by the upload dialog as the initial selection."
+          foot={<SaveFoot unsaved={defaultSourceUnsaved} />}
+        >
+          <NativeSelect
+            value={draft.settings.defaultSource}
+            onChange={(v) => setDraft({ ...draft, settings: { ...draft.settings, defaultSource: v } })}
+            options={draft.settings.sources.map((s) => ({ value: s, label: s }))}
+          />
+        </Row>
+      </Card>
+    </>
+  );
+}
+
+function SectionTopology({ draft, setDraft, saved }: { draft: Draft; setDraft: (d: Draft) => void; saved: Draft }) {
+  const pmiUnsaved = (draft.settings.pmiThreshold ?? 0.4) !== (saved.settings.pmiThreshold ?? 0.4);
+  const depthUnsaved = (draft.settings.graphDepth ?? 2) !== (saved.settings.graphDepth ?? 2);
+  const recomputeUnsaved = (draft.settings.autoRecomputeEvery ?? 5) !== (saved.settings.autoRecomputeEvery ?? 5);
+  const isolatedUnsaved = (draft.settings.showIsolatedNodes ?? true) !== (saved.settings.showIsolatedNodes ?? true);
+  return (
+    <>
+      <SectionHead
+        eyebrow="Other"
+        title="Topology · graph settings"
+        subtitle="PMI threshold, traversal depth, and auto-recompute cadence. Drives the Topology page."
+      />
+      <Card>
+        <Row
+          first
+          name="PMI threshold default"
+          desc="Edges below this PMI score are hidden by default."
+          foot={<SaveFoot unsaved={pmiUnsaved} />}
+        >
+          <Slider
+            value={draft.settings.pmiThreshold ?? 0.4}
+            min={0}
+            max={1}
+            step={0.05}
+            onChange={(v) => setDraft({ ...draft, settings: { ...draft.settings, pmiThreshold: v } })}
+            formatValue={(v) => v.toFixed(2)}
+          />
+        </Row>
+        <Row
+          name="Graph traversal depth"
+          desc="How many hops out from a focused skill to render."
+          foot={<SaveFoot unsaved={depthUnsaved} />}
+        >
+          <Slider
+            value={draft.settings.graphDepth ?? 2}
+            min={1}
+            max={5}
+            step={1}
+            onChange={(v) => setDraft({ ...draft, settings: { ...draft.settings, graphDepth: v } })}
+            formatValue={(v) => `${v} hops`}
+          />
+        </Row>
+        <Row
+          name="Auto-recompute every N saves"
+          desc="Re-runs PMI scoring after this many edits."
+          foot={<SaveFoot unsaved={recomputeUnsaved} />}
+        >
+          <Slider
+            value={draft.settings.autoRecomputeEvery ?? 5}
+            min={1}
+            max={20}
+            step={1}
+            onChange={(v) => setDraft({ ...draft, settings: { ...draft.settings, autoRecomputeEvery: v } })}
+            formatValue={(v) => `${v}`}
+          />
+        </Row>
+        <Row
+          name="Show isolated nodes"
+          desc="Include skills with no edges above the current threshold in the graph view."
+          foot={<SaveFoot unsaved={isolatedUnsaved} />}
+        >
+          <Toggle
+            on={draft.settings.showIsolatedNodes ?? true}
+            onChange={(v) => setDraft({ ...draft, settings: { ...draft.settings, showIsolatedNodes: v } })}
+            label={(draft.settings.showIsolatedNodes ?? true) ? "Enabled" : "Disabled"}
+          />
+        </Row>
+      </Card>
+    </>
+  );
+}
+
+// ── Main page shell ──────────────────────────────────────────────────────────
+export const SettingsPage = () => {
+  const [saved, setSaved] = useState<Draft>(emptyDraft());
+  const [draft, setDraft] = useState<Draft>(emptyDraft());
+  const [savedAnthropicAt, setSavedAnthropicAt] = useState<string | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [categories, setCategories] = useState<CategoryEntry[]>([]);
+  const [skillCountsBySource, setSkillCountsBySource] = useState<Record<string, number>>({});
+  const [categoriesLoading, setCategoriesLoading] = useState(true);
+
+  const [binaryAssets, setBinaryAssets] = useState<BinaryAsset[]>([]);
+  const [binaryAssetsLoading, setBinaryAssetsLoading] = useState(true);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+
+  // Active section — persist via URL hash
+  const initialSection = (typeof window !== "undefined" && window.location.hash?.slice(1)) || "info";
+  const [activeSection, setActiveSection] = useState<SectionId>(
+    (RAIL.flatMap((g) => g.items).find((it) => it.id === initialSection)?.id as SectionId) ?? "info"
+  );
+  useEffect(() => {
+    if (typeof window !== "undefined") window.location.hash = activeSection;
+  }, [activeSection]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [s, key, skills, assets] = await Promise.all([
+          loadSettings(),
+          loadAnthropicKey(),
+          listSkills(),
+          listBinaryAssets(),
+        ]);
+        if (cancelled) return;
+        const normalized = normalizeSettings(s);
+        const initial: Draft = { settings: normalized, anthropicKey: key ?? "" };
+        setSaved(initial);
+        setDraft(initial);
+        setSavedAnthropicAt(key ? "previously" : null);
+        // counts by source + by category
+        const catCounts = new Map<string, number>();
+        const srcCounts: Record<string, number> = {};
+        for (const sk of skills) {
+          const cat = sk.category || "General";
+          catCounts.set(cat, (catCounts.get(cat) ?? 0) + 1);
+          srcCounts[sk.source] = (srcCounts[sk.source] ?? 0) + 1;
+        }
+        for (const c of normalized.customCategories ?? []) if (!catCounts.has(c)) catCounts.set(c, 0);
+        setCategories(
+          [...catCounts.entries()].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count }))
+        );
+        setSkillCountsBySource(srcCounts);
+        setBinaryAssets(assets);
+      } catch (e) {
+        console.error("[Settings] load:", e);
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+          setCategoriesLoading(false);
+          setBinaryAssetsLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const unsavedFields = useMemo(() => diffFields(draft, saved), [draft, saved]);
+  const unsavedCount = unsavedFields.length;
+  const unsavedSectionIds = useMemo(() => new Set(unsavedFields.map((f) => f.section)), [unsavedFields]);
+  const unsavedSectionLabels = useMemo(() => {
+    const labels: string[] = [];
+    for (const group of RAIL) {
+      for (const it of group.items) if (unsavedSectionIds.has(it.id)) labels.push(it.label);
+    }
+    return labels;
+  }, [unsavedSectionIds]);
+
+  const handleSave = useCallback(async () => {
+    if (unsavedCount === 0) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const tasks: Promise<unknown>[] = [];
+      // settings — save the whole object if any settings field differs
+      const settingsChanged = unsavedFields.some((f) => f.field !== "anthropicKey");
+      if (settingsChanged) tasks.push(saveSettings(draft.settings));
+      const keyChanged = draft.anthropicKey !== saved.anthropicKey;
+      if (keyChanged) tasks.push(saveAnthropicKey(draft.anthropicKey.trim()));
+      await Promise.all(tasks);
+      setSaved(draft);
+      if (keyChanged) setSavedAnthropicAt("just now");
+    } catch (e) {
+      setError(`Save failed: ${String(e)}`);
+    } finally {
+      setSaving(false);
+    }
+  }, [unsavedCount, unsavedFields, draft, saved]);
+
+  const handleDiscard = useCallback(() => setDraft(saved), [saved]);
+
+  const handleBulkVisibility = useCallback(async (v: "public" | "private") => {
+    setBulkProgress({ done: 0, total: 0 });
+    try {
+      await setAllDocumentsVisibility("se-ai-fieldcraft-skill", v === "public", (done, total) =>
+        setBulkProgress({ done, total })
+      );
+      await setAllDocumentsVisibility("se-ai-fieldcraft", v === "public", () => {});
+    } catch (e) {
+      setError(`Bulk visibility update failed: ${String(e)}`);
+    } finally {
+      setBulkProgress(null);
+    }
+  }, []);
+
+  const handleDownloadAsset = useCallback(async (asset: BinaryAsset) => {
+    setDownloadingId(asset.id);
+    try {
+      await downloadBinaryAsset(asset);
+    } catch (e) {
+      setError(`Download failed: ${String(e)}`);
+    } finally {
+      setDownloadingId(null);
+    }
+  }, []);
+
+  const renderSection = () => {
+    switch (activeSection) {
+      case "info":
+        return <SectionAppInfo />;
+      case "api":
+        return <SectionApiAccess draft={draft} setDraft={setDraft} saved={saved} />;
+      case "anthropic":
+        return <SectionAnthropic draft={draft} setDraft={setDraft} saved={saved} savedAnthropicAt={savedAnthropicAt} />;
+      case "watcher":
+        return (
+          <SectionSkillWatcher
+            assets={binaryAssets}
+            loading={binaryAssetsLoading}
+            downloadingId={downloadingId}
+            onDownload={handleDownloadAsset}
+          />
+        );
+      case "api-ref":
+        return <SectionApiReference />;
+      case "sources":
+        return (
+          <SectionSources
+            draft={draft}
+            setDraft={setDraft}
+            saved={saved}
+            setSaved={setSaved}
+            skillCountsBySource={skillCountsBySource}
+            setSkillCountsBySource={setSkillCountsBySource}
+          />
+        );
+      case "categories":
+        return <SectionSkillCategories categories={categories} setCategories={setCategories} draft={draft} setDraft={setDraft} />;
+      case "platforms":
+        return <SectionPlatforms draft={draft} setDraft={setDraft} />;
+      case "visibility":
+        return (
+          <SectionVisibility
+            draft={draft}
+            setDraft={setDraft}
+            saved={saved}
+            bulkProgress={bulkProgress}
+            onBulk={handleBulkVisibility}
+          />
+        );
+      case "upload":
+        return <SectionUpload draft={draft} setDraft={setDraft} saved={saved} />;
+      case "topology":
+        return <SectionTopology draft={draft} setDraft={setDraft} saved={saved} />;
+    }
+  };
+
+  return (
+    <div
+      style={{
+        position: "relative",
+        display: "flex",
+        flexDirection: "column",
+        height: "calc(100vh - 56px)",
+        overflow: "hidden",
+        background: "var(--bg)",
+        color: "var(--fg)",
+      }}
+    >
+      {/* Page header */}
+      <header
+        style={{
+          padding: "24px 36px 18px",
+          display: "flex",
+          alignItems: "flex-end",
+          gap: 24,
+          borderBottom: "1px solid var(--border-soft)",
+          flexShrink: 0,
+        }}
+      >
+        <div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--fg-3)", marginBottom: 6 }}>
+            <span>SE Fieldcraft</span>
+            <span style={{ width: 4, height: 4, borderRadius: "50%", background: "var(--fg-mute)" }} />
+            <span style={{ color: "var(--fg-2)" }}>Settings</span>
+          </div>
+          <h1 style={{ fontSize: 26, fontWeight: 600, letterSpacing: "-0.015em", margin: 0, color: "var(--fg)" }}>Settings</h1>
+          <p
+            style={{
+              fontSize: 13,
+              color: "var(--fg-3)",
+              margin: "4px 0 0",
+              fontFamily: "'IBM Plex Mono', ui-monospace, monospace",
+            }}
           >
-            <Flex gap={8} alignItems="center">
-              <input
-                type={showToken ? "text" : "password"}
-                value={settings.apiToken ?? ""}
-                onChange={(e) =>
-                  setSettings({ ...settings, apiToken: e.target.value || undefined })
-                }
-                placeholder="dt0s01.XXXX…"
-                style={{ ...inputStyle, flex: 1 }}
-              />
-              <Button variant="default" onClick={() => setShowToken((v) => !v)}>
-                {showToken ? "Hide" : "Show"}
-              </Button>
-            </Flex>
-          </Panel>
+            11 sections · tokens, sources, taxonomies, graph behavior
+          </p>
+        </div>
+        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 14 }}>
+          {unsavedCount > 0 && (
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "5px 12px",
+                borderRadius: 999,
+                background: rgba(RGB_AMBER, 0.12),
+                color: "var(--warn)",
+                border: `1px solid ${rgba(RGB_AMBER, 0.3)}`,
+                fontSize: 11,
+                textTransform: "uppercase",
+                letterSpacing: "0.08em",
+                fontWeight: 600,
+              }}
+            >
+              {IcnInfo}
+              {unsavedCount} unsaved change{unsavedCount > 1 ? "s" : ""}
+            </span>
+          )}
+        </div>
+      </header>
 
-          <Section title="Anthropic Integration" />
-          <Panel
-            title="Anthropic API credentials"
-            subtitle="Used at ingest time to enrich skills with context triggers and dependency analysis. Stored as a dedicated DT document, separate from general settings."
-            accentColor="#9C67D7"
-          >
-            <Flex flexDirection="column" gap={12}>
-              <Flex flexDirection="column" gap={4}>
-                <Text style={{ fontSize: 12, fontWeight: 600 }}>API key</Text>
-                <Flex gap={8} alignItems="center">
-                  <input
-                    type={showAnthropicKey ? "text" : "password"}
-                    value={anthropicKey}
-                    onChange={(e) => setAnthropicKey(e.target.value)}
-                    placeholder="sk-ant-api03-…"
-                    style={{ ...inputStyle, flex: 1 }}
-                  />
-                  <Button variant="default" onClick={() => setShowAnthropicKey((v) => !v)}>
-                    {showAnthropicKey ? "Hide" : "Show"}
-                  </Button>
-                  <Button
-                    variant="accent"
-                    disabled={savingAnthropicKey}
-                    onClick={async () => {
-                      setSavingAnthropicKey(true);
-                      try {
-                        await saveAnthropicKey(anthropicKey.trim());
-                      } catch (e) {
-                        setError(`Failed to save Anthropic key: ${String(e)}`);
-                      } finally {
-                        setSavingAnthropicKey(false);
-                      }
+      {/* Body */}
+      <div style={{ display: "grid", gridTemplateColumns: "240px minmax(0, 1fr)", flex: 1, minHeight: 0 }}>
+        {/* Rail */}
+        <aside
+          style={{
+            borderRight: "1px solid var(--border-soft)",
+            padding: "20px 12px 24px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 4,
+            background: "rgba(19, 24, 38, 0.5)",
+            overflowY: "auto",
+          }}
+        >
+          {RAIL.map((group, gi) => (
+            <React.Fragment key={gi}>
+              <div
+                style={{
+                  padding: "12px 12px 6px",
+                  fontSize: 10,
+                  letterSpacing: "0.14em",
+                  textTransform: "uppercase",
+                  color: "var(--fg-mute)",
+                  fontWeight: 600,
+                }}
+              >
+                {group.group}
+              </div>
+              {group.items.map((it) => {
+                const active = activeSection === it.id;
+                const unsavedHere = unsavedSectionIds.has(it.id) ? unsavedFields.filter((f) => f.section === it.id).length : 0;
+                return (
+                  <button
+                    key={it.id}
+                    onClick={() => setActiveSection(it.id)}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      padding: "7px 12px",
+                      borderRadius: 6,
+                      fontSize: 13,
+                      background: active ? "rgba(111, 45, 168, 0.14)" : "transparent",
+                      color: active ? "var(--fg)" : "var(--fg-2)",
+                      borderLeft: active ? "2px solid var(--dt-purple)" : "2px solid transparent",
+                      borderTop: "none",
+                      borderRight: "none",
+                      borderBottom: "none",
+                      cursor: "pointer",
+                      fontWeight: active ? 500 : 400,
+                      textAlign: "left",
+                      width: "100%",
                     }}
                   >
-                    {savingAnthropicKey ? "Saving…" : "Save Key"}
-                  </Button>
-                </Flex>
-              </Flex>
-              <Flex flexDirection="column" gap={4} style={{ maxWidth: 360 }}>
-                <Text style={{ fontSize: 12, fontWeight: 600 }}>Model for enrichment</Text>
-                <Select
-                  value={settings.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL}
-                  onChange={(v) => setSettings({ ...settings, anthropicModel: (v as string) ?? DEFAULT_ANTHROPIC_MODEL })}
-                >
-                  <Select.Trigger width="340px" />
-                  <Select.Content width="content">
-                    {ANTHROPIC_MODELS.map((m) => (
-                      <Select.Option key={m.id} value={m.id}>{m.label}</Select.Option>
-                    ))}
-                  </Select.Content>
-                </Select>
-              </Flex>
-              <Text color="secondary" style={{ fontSize: 11 }}>
-                At ingest time: one API call for context triggers, one for dependency analysis.
-                The key is stored in a dedicated DT Document separate from other settings.
-              </Text>
-              <Flex alignItems="center" gap={8}>
-                <input
-                  type="checkbox"
-                  id="autoRecommend"
-                  checked={settings.autoRecommend ?? false}
-                  onChange={(e) => setSettings({ ...settings, autoRecommend: e.target.checked })}
-                  style={{ cursor: "pointer" }}
-                />
-                <label htmlFor="autoRecommend" style={{ fontSize: 13, cursor: "pointer", color: "var(--dt-color-text-primary)" }}>
-                  Auto-recommend skills in System Prompt
-                </label>
-                <Text color="secondary" style={{ fontSize: 11 }}>
-                  (debounces Tasks section changes — 2s delay)
-                </Text>
-              </Flex>
-            </Flex>
-          </Panel>
-
-          <Section title="skill_watcher" />
-          <Panel
-            title="Download skill_watcher"
-            subtitle="Standalone background tool that watches a directory for SKILL.md files and uploads new ones automatically. No runtime required — just the binary and a config file."
-            accentColor="#BEDF2A"
-          >
-            {binaryAssetsLoading ? (
-              <Text color="secondary" style={{ fontSize: 13 }}>Loading…</Text>
-            ) : binaryAssets.length === 0 ? (
-              <Text color="secondary" style={{ fontSize: 13 }}>No binaries found in storage.</Text>
-            ) : (
-              <Flex flexDirection="column" gap={8}>
-                {[
-                  { key: "skill-watcher-linux",   icon: "🐧", label: "Linux",   ext: "" },
-                  { key: "skill-watcher-windows",  icon: "🪟", label: "Windows", ext: ".exe" },
-                  { key: "skill-watcher-config",   icon: "⚙️", label: "Config",  ext: ".toml" },
-                ].map(({ key, icon, label, ext }) => {
-                  const asset = binaryAssets.find((a) => a.name === key);
-                  if (!asset) return null;
-                  const isDownloading = downloadingId === asset.id;
-                  return (
-                    <Flex key={key} alignItems="center" gap={12} style={{
-                      padding: "10px 14px",
-                      background: "var(--bg-1)",
-                      border: "1px solid var(--border-soft)",
-                      borderRadius: 6,
-                    }}>
-                      <span style={{ fontSize: 18, lineHeight: 1 }}>{icon}</span>
-                      <Flex flexDirection="column" gap={2} style={{ flex: 1 }}>
-                        <Text style={{ fontSize: 13, fontWeight: 600 }}>
-                          skill_watcher{ext}
-                        </Text>
-                        <Text color="secondary" style={{ fontSize: 11 }}>{asset.info} · {label}</Text>
-                      </Flex>
-                      <Button
-                        variant="accent"
-                        disabled={isDownloading}
-                        onClick={async () => {
-                          setDownloadingId(asset.id);
-                          try {
-                            await downloadBinaryAsset(asset);
-                          } catch (e) {
-                            setError(`Download failed: ${String(e)}`);
-                          } finally {
-                            setDownloadingId(null);
-                          }
+                    <span style={{ width: 6, height: 6, borderRadius: "50%", background: it.color, flexShrink: 0 }} />
+                    <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{it.label}</span>
+                    {unsavedHere > 0 && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          padding: "2px 6px",
+                          borderRadius: 999,
+                          background: rgba(RGB_AMBER, 0.14),
+                          color: "var(--warn)",
+                          border: `1px solid ${rgba(RGB_AMBER, 0.3)}`,
+                          fontWeight: 600,
                         }}
                       >
-                        {isDownloading ? "Downloading…" : "Download"}
-                      </Button>
-                    </Flex>
-                  );
-                })}
-                <Text color="secondary" style={{ fontSize: 11, marginTop: 4 }}>
-                  Edit <code style={{ fontFamily: "monospace" }}>skill_watcher.toml</code> with your directory and token, then run the binary. See the config file for all options.
-                </Text>
-              </Flex>
-            )}
-          </Panel>
-
-          <Section title="API Reference" />
-          <ApiReferencePanel tenantHost="qof78400.apps.dynatrace.com" />
-
-          <Section title="Upload Defaults" />
-          <Panel
-            title="Default skill source"
-            subtitle="Pre-selects the source category when uploading new skills."
-            accentColor="#1496FF"
-          >
-            <Flex flexDirection="column" gap={8} style={{ maxWidth: 320 }}>
-              <Select
-                value={settings.defaultSource}
-                onChange={(v) =>
-                  setSettings({ ...settings, defaultSource: (v as string) ?? settings.sources[0] })
-                }
-              >
-                <Select.Trigger width="240px" />
-                <Select.Content width="content">
-                  {settings.sources.map((opt) => (
-                    <Select.Option key={opt} value={opt}>{opt}</Select.Option>
-                  ))}
-                </Select.Content>
-              </Select>
-            </Flex>
-          </Panel>
-
-          <Section title="Source Categories" />
-          <Panel
-            title="Manage upload sources"
-            subtitle="Add or remove categories shown in the upload dropdown. Built-in sources cannot be removed."
-            accentColor="#1496FF"
-          >
-            <Flex flexDirection="column" gap={8}>
-              {settings.sources.map((src) => {
-                const isProtected = (PROTECTED_SOURCES as readonly string[]).includes(src);
-                return (
-                  <Flex
-                    key={src}
-                    flexDirection="column"
-                    gap={4}
-                    style={{
-                      padding: "8px 12px",
-                      background: "var(--dt-color-background-base-default)",
-                      border: "1px solid var(--dt-color-border-default)",
-                      borderRadius: 4,
-                    }}
-                  >
-                    <Flex alignItems="center" gap={12}>
-                      <Text style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>{src}</Text>
-                      {isProtected ? (
-                        <Badge label="Built-in" />
-                      ) : (
-                        <Button variant="emphasized" color="critical" onClick={() => removeSource(src)}>
-                          Remove
-                        </Button>
-                      )}
-                    </Flex>
-                    <input
-                      value={(settings.sourcePaths ?? {})[src] ?? ""}
-                      onChange={(e) => setSourcePath(src, e.target.value)}
-                      placeholder="Skills path (e.g. ~/claude/skills/claude-code)"
-                      style={{ ...inputStyle, fontSize: 12, height: 30 }}
-                    />
-                  </Flex>
+                        {unsavedHere}
+                      </span>
+                    )}
+                    {it.isNew && (
+                      <span
+                        style={{
+                          fontSize: 9,
+                          padding: "2px 6px",
+                          borderRadius: 999,
+                          background: rgba(RGB_GREEN, 0.14),
+                          color: "var(--dt-green)",
+                          border: `1px solid ${rgba(RGB_GREEN, 0.3)}`,
+                          fontWeight: 600,
+                          letterSpacing: "0.08em",
+                        }}
+                      >
+                        NEW
+                      </span>
+                    )}
+                  </button>
                 );
               })}
-            </Flex>
-            <Flex gap={8} alignItems="flex-end" style={{ marginTop: 8 }}>
-              <Flex flexDirection="column" gap={4} style={{ flex: 1 }}>
-                <Text style={{ fontSize: 12, fontWeight: 600 }}>Add a source category</Text>
-                <input
-                  value={newSource}
-                  onChange={(e) => setNewSource(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter") addSource(); }}
-                  placeholder="e.g. MCP Plugin"
-                  style={inputStyle}
-                />
-              </Flex>
-              <Button variant="accent" onClick={addSource}>Add</Button>
-            </Flex>
-          </Panel>
+            </React.Fragment>
+          ))}
+        </aside>
 
-          <Section title="Skill Categories" />
-          <Panel
-            title="Manage categories"
-            subtitle="Rename a category to update all skills assigned to it."
-            accentColor="#9C67D7"
-          >
-            {categoriesLoading ? (
-              <ProgressBar aria-label="Loading categories…" />
-            ) : categories.length === 0 ? (
-              <Text color="secondary" style={{ fontSize: 13 }}>No skills uploaded yet.</Text>
-            ) : (
-              <Flex flexDirection="column" gap={8}>
-                {categories.map((cat) => (
-                  <Flex
-                    key={cat.name}
-                    alignItems="center"
-                    gap={12}
-                    style={{
-                      padding: "6px 12px",
-                      background: "var(--dt-color-background-base-default)",
-                      border: "1px solid var(--dt-color-border-default)",
-                      borderRadius: 4,
-                    }}
-                  >
-                    {cat.editing ? (
-                      <>
-                        <input
-                          value={cat.editValue}
-                          onChange={(e) => setEditValue(cat.name, e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") applyRename(cat.name);
-                            if (e.key === "Escape") cancelEdit(cat.name);
-                          }}
-                          autoFocus
-                          style={{ ...inputStyle, flex: 1, height: 30, fontSize: 13 }}
-                        />
-                        <Text color="secondary" style={{ fontSize: 11, whiteSpace: "nowrap" }}>
-                          {cat.count} skill{cat.count !== 1 ? "s" : ""}
-                        </Text>
-                        <Button
-                          variant="accent"
-                          onClick={() => applyRename(cat.name)}
-                          disabled={cat.saving}
-                        >
-                          {cat.saving ? "Saving…" : "Save"}
-                        </Button>
-                        <Button variant="default" onClick={() => cancelEdit(cat.name)} disabled={cat.saving}>
-                          Cancel
-                        </Button>
-                      </>
-                    ) : (
-                      <>
-                        <Text style={{ flex: 1, fontSize: 13 }}>{cat.name}</Text>
-                        <Text color="secondary" style={{ fontSize: 11, whiteSpace: "nowrap" }}>
-                          {cat.count} skill{cat.count !== 1 ? "s" : ""}
-                        </Text>
-                        <Button variant="default" onClick={() => startEdit(cat.name)}>
-                          Rename
-                        </Button>
-                      </>
-                    )}
-                  </Flex>
-                ))}
-              </Flex>
+        {/* Content */}
+        <main
+          style={{
+            padding: "24px 36px",
+            paddingBottom: unsavedCount > 0 ? 96 : 36,
+            display: "flex",
+            flexDirection: "column",
+            gap: 24,
+            overflowY: "auto",
+            minWidth: 0,
+            transition: "padding-bottom 150ms ease",
+          }}
+        >
+          {loading ? (
+            <span style={{ fontSize: 13, color: "var(--fg-3)" }}>Loading settings…</span>
+          ) : (
+            renderSection()
+          )}
+          {error && (
+            <div
+              style={{
+                padding: "10px 14px",
+                background: rgba(RGB_DANGER, 0.1),
+                border: `1px solid ${rgba(RGB_DANGER, 0.4)}`,
+                borderRadius: 8,
+                fontSize: 13,
+                color: "var(--danger)",
+              }}
+            >
+              {error}
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Sticky save bar */}
+      {unsavedCount > 0 && (
+        <div
+          style={{
+            position: "absolute",
+            left: 240,
+            right: 0,
+            bottom: 0,
+            padding: "12px 36px",
+            background: "rgba(11, 15, 26, 0.92)",
+            borderTop: "1px solid var(--border)",
+            display: "flex",
+            alignItems: "center",
+            gap: 16,
+            backdropFilter: "blur(10px)",
+            WebkitBackdropFilter: "blur(10px)",
+            transition: "transform 200ms ease",
+          }}
+        >
+          <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--fg-2)" }}>
+            <span style={{ color: "var(--warn)" }}>●</span>
+            {unsavedCount} unsaved change{unsavedCount > 1 ? "s" : ""}
+            {unsavedSectionLabels.length > 0 && (
+              <span style={{ color: "var(--fg-3)" }}> · {unsavedSectionLabels.join(", ")}</span>
             )}
-            <Flex gap={8} alignItems="flex-end" style={{ marginTop: 8 }}>
-              <Flex flexDirection="column" gap={4} style={{ flex: 1 }}>
-                <Text style={{ fontSize: 12, fontWeight: 600 }}>Add a skill category</Text>
-                <input
-                  value={newCategory}
-                  onChange={(e) => setNewCategory(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter") addCategory(); }}
-                  placeholder="e.g. Scripting"
-                  style={inputStyle}
-                />
-              </Flex>
-              <Button variant="accent" onClick={addCategory}>Add</Button>
-            </Flex>
-          </Panel>
-
-          <Section title="Document Visibility" />
-          <Panel
-            title="Public / Private"
-            subtitle="Controls whether skills and prompts are visible to all users in this Dynatrace tenant or only to you. Applies to new uploads; use the buttons below to bulk-update existing documents."
-            accentColor="#73BE28"
-          >
-            <Flex flexDirection="column" gap={12}>
-              <Flex alignItems="center" gap={12}>
-                <Text style={{ fontSize: 13, fontWeight: 600, minWidth: 160 }}>Default visibility</Text>
-                <Flex gap={8}>
-                  {(["private", "public"] as const).map((v) => (
-                    <button
-                      key={v}
-                      onClick={() => setSettings({ ...settings, documentVisibility: v })}
-                      style={{
-                        background: settings.documentVisibility === v
-                          ? (v === "public" ? "rgba(115,190,40,0.2)" : "rgba(150,150,150,0.15)")
-                          : "var(--dt-color-background-base-default)",
-                        border: `1px solid ${settings.documentVisibility === v
-                          ? (v === "public" ? "#73BE28" : "var(--dt-color-border-default)")
-                          : "var(--dt-color-border-default)"}`,
-                        color: settings.documentVisibility === v
-                          ? (v === "public" ? "#73BE28" : "var(--dt-color-text-primary)")
-                          : "var(--dt-color-text-secondary)",
-                        borderRadius: 4,
-                        padding: "6px 16px",
-                        fontSize: 13,
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {v === "public" ? "🌐 Public" : "🔒 Private"}
-                    </button>
-                  ))}
-                </Flex>
-                <Text color="secondary" style={{ fontSize: 11 }}>
-                  {settings.documentVisibility === "public"
-                    ? "New skills will be readable by all users in the tenant."
-                    : "New skills will only be readable by your account."}
-                </Text>
-              </Flex>
-
-              {bulkVisibilityProgress && (
-                <Text style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>
-                  Updating… {bulkVisibilityProgress.done} / {bulkVisibilityProgress.total}
-                </Text>
-              )}
-              {bulkVisibilityProgress && <ProgressBar aria-label="Updating visibility…" />}
-
-              <Flex gap={8} flexWrap="wrap">
-                {(["public", "private"] as const).map((v) => (
-                  <Button
-                    key={v}
-                    variant="default"
-                    disabled={!!bulkVisibilityProgress}
-                    onClick={async () => {
-                      setBulkVisibilityProgress({ done: 0, total: 0 });
-                      try {
-                        await setAllDocumentsVisibility("se-ai-fieldcraft-skill", v === "public", (done, total) => {
-                          setBulkVisibilityProgress({ done, total });
-                        });
-                        await setAllDocumentsVisibility("se-ai-fieldcraft", v === "public", () => {});
-                      } catch (e) {
-                        setError(`Bulk visibility update failed: ${String(e)}`);
-                      } finally {
-                        setBulkVisibilityProgress(null);
-                      }
-                    }}
-                  >
-                    Make all {v === "public" ? "🌐 Public" : "🔒 Private"}
-                  </Button>
-                ))}
-              </Flex>
-              <Text color="secondary" style={{ fontSize: 11 }}>
-                "Make all" updates every skill document and the prompts blob in this tenant.
-              </Text>
-            </Flex>
-          </Panel>
-
-          <Section title="Skill Platforms" />
-          <Panel
-            title="Manage platforms"
-            subtitle="Platforms are the second taxonomy dimension (e.g. AWS, Kubernetes, Java). Applied per skill alongside Domain."
-            accentColor="#4ECDC4"
-          >
-            <Flex flexDirection="column" gap={8}>
-              {(settings.customPlatforms ?? []).length === 0 ? (
-                <Text color="secondary" style={{ fontSize: 13 }}>No platforms defined yet.</Text>
-              ) : (
-                (settings.customPlatforms ?? []).map((p) => (
-                  <Flex
-                    key={p}
-                    alignItems="center"
-                    gap={12}
-                    style={{
-                      padding: "6px 12px",
-                      background: "var(--dt-color-background-base-default)",
-                      border: "1px solid var(--dt-color-border-default)",
-                      borderRadius: 4,
-                    }}
-                  >
-                    <Text style={{ flex: 1, fontSize: 13 }}>{p}</Text>
-                    <Button variant="emphasized" color="critical" onClick={() => removePlatform(p)}>
-                      Remove
-                    </Button>
-                  </Flex>
-                ))
-              )}
-            </Flex>
-            <Flex gap={8} alignItems="flex-end" style={{ marginTop: 8 }}>
-              <Flex flexDirection="column" gap={4} style={{ flex: 1 }}>
-                <Text style={{ fontSize: 12, fontWeight: 600 }}>Add a platform</Text>
-                <input
-                  value={newPlatform}
-                  onChange={(e) => setNewPlatform(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter") addPlatform(); }}
-                  placeholder="e.g. AWS, Kubernetes, Java"
-                  style={inputStyle}
-                />
-              </Flex>
-              <Button variant="accent" onClick={addPlatform}>Add</Button>
-            </Flex>
-          </Panel>
-
-          <Section title="Topology" />
-          <Panel
-            title="Graph settings"
-            subtitle="Controls the Topology page behavior: PMI threshold, cluster detection, and auto-recompute cadence."
-            accentColor="#1496FF"
-          >
-            <Flex flexDirection="column" gap={12}>
-              <Flex alignItems="center" gap={16}>
-                <Text style={{ fontSize: 13, fontWeight: 600, minWidth: 200 }}>PMI threshold default</Text>
-                <Flex alignItems="center" gap={8}>
-                  <input
-                    type="range" min={0} max={1} step={0.05}
-                    value={settings.pmiThreshold ?? 0.4}
-                    onChange={(e) => setSettings({ ...settings, pmiThreshold: parseFloat(e.target.value) })}
-                    style={{ width: 120 }}
-                  />
-                  <Text style={{ fontSize: 13, minWidth: 32 }}>{(settings.pmiThreshold ?? 0.4).toFixed(2)}</Text>
-                </Flex>
-              </Flex>
-
-              <Flex alignItems="center" gap={16}>
-                <Text style={{ fontSize: 13, fontWeight: 600, minWidth: 200 }}>Graph traversal depth</Text>
-                <Flex alignItems="center" gap={8}>
-                  <input
-                    type="range" min={1} max={5} step={1}
-                    value={settings.graphDepth ?? 2}
-                    onChange={(e) => setSettings({ ...settings, graphDepth: parseInt(e.target.value) })}
-                    style={{ width: 120 }}
-                  />
-                  <Text style={{ fontSize: 13, minWidth: 32 }}>{settings.graphDepth ?? 2} hops</Text>
-                </Flex>
-              </Flex>
-
-              <Flex alignItems="center" gap={16}>
-                <Text style={{ fontSize: 13, fontWeight: 600, minWidth: 200 }}>Auto-recompute every N saves</Text>
-                <Flex alignItems="center" gap={8}>
-                  <input
-                    type="range" min={1} max={20} step={1}
-                    value={settings.autoRecomputeEvery ?? 5}
-                    onChange={(e) => setSettings({ ...settings, autoRecomputeEvery: parseInt(e.target.value) })}
-                    style={{ width: 120 }}
-                  />
-                  <Text style={{ fontSize: 13, minWidth: 32 }}>{settings.autoRecomputeEvery ?? 5}</Text>
-                </Flex>
-              </Flex>
-
-              <Flex alignItems="center" gap={8}>
-                <input
-                  type="checkbox"
-                  id="showIsolatedNodes"
-                  checked={settings.showIsolatedNodes ?? true}
-                  onChange={(e) => setSettings({ ...settings, showIsolatedNodes: e.target.checked })}
-                  style={{ cursor: "pointer" }}
-                />
-                <label htmlFor="showIsolatedNodes" style={{ fontSize: 13, cursor: "pointer", color: "var(--dt-color-text-primary)" }}>
-                  Show isolated nodes (skills with no edges above threshold)
-                </label>
-              </Flex>
-            </Flex>
-          </Panel>
-
-          {saving && <ProgressBar aria-label="Saving…" />}
-          {error && <Text color="critical" style={{ fontSize: 13 }}>{error}</Text>}
-          {saved && <Text color="success" style={{ fontSize: 13 }}>Settings saved.</Text>}
-
-          <Button
-            variant="accent"
-            onClick={handleSave}
-            disabled={saving}
-            style={{ alignSelf: "flex-start" }}
-          >
-            Save Settings
-          </Button>
-        </>
+          </span>
+          <div style={{ marginLeft: "auto", display: "flex", gap: 10 }}>
+            <button onClick={handleDiscard} disabled={saving} style={ghostBtnStyle}>
+              Discard
+            </button>
+            <button onClick={handleSave} disabled={saving} style={primaryBtnStyle}>
+              {IcnSave}
+              {saving ? "Saving…" : "Save changes"}
+            </button>
+          </div>
+        </div>
       )}
-    </Flex>
+    </div>
   );
 };
