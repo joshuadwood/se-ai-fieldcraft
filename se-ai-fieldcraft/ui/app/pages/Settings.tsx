@@ -70,7 +70,7 @@ const RAIL: RailGroup[] = [
   },
 ];
 
-const APP_VERSION = "0.27.1";
+const APP_VERSION = "0.27.2";
 const TENANT_HOST = "qof78400.apps.dynatrace.com";
 
 // ── Draft / diff model ────────────────────────────────────────────────────────
