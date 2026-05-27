@@ -25,6 +25,7 @@ import {
 } from "../../lib/anthropicEnrich";
 import { VersionHistoryModal } from "../components/VersionHistoryModal";
 import { downloadAllSkillsZip, downloadSkillZip } from "../../lib/skillDownload";
+import { useIsMobile } from "../../lib/useMediaQuery";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 const SOURCE_DOT_COLORS: Record<string, string> = {
@@ -1127,6 +1128,11 @@ export const SkillsPage = () => {
   const [uploadOpen, setUploadOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Mobile breakpoint — drives the header stack, stat strip, filter drawer
+  const isMobile = useIsMobile();
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const effectiveViewMode: "grid" | "list" = isMobile ? "grid" : viewMode;
+
   const log = useCallback((msg: string) => {
     const stamp = new Date().toLocaleTimeString();
     setDebugLog((prev) => [...prev, `[${stamp}] ${msg}`].slice(-200));
@@ -1442,6 +1448,15 @@ export const SkillsPage = () => {
     return filtered.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
   }, [skills, filterSources, filterCategory, filterPlatform, maxTokenWeightFilter, filterToolTarget, filterDependency, filterTimeRange, filterStaleOnly, filterFavoritesOnly, filterVisibility, search]);
 
+  // Active filter count — drives mobile "Filters (N)" badge
+  const activeFilterCount =
+    (filterFavoritesOnly ? 1 : 0) +
+    (filterSources.length > 0 ? 1 : 0) +
+    (filterCategory !== "all" ? 1 : 0) +
+    (filterPlatform !== "all" ? 1 : 0) +
+    (maxTokenWeightFilter > 0 ? 1 : 0) +
+    activeExtras.size;
+
   // Stat strip data
   const uploadBuckets = useMemo(() => uploadsToBuckets(skills, 14), [skills]);
   const skillsThisWeek = useMemo(() => {
@@ -1467,28 +1482,166 @@ export const SkillsPage = () => {
     }
   }, [log]);
 
+  // Chips block — rendered inline on desktop toolbar, stacked in the mobile drawer
+  const filterChipsJsx = (
+    <>
+      <button
+        onClick={() => setFilterFavoritesOnly((v) => !v)}
+        title="Show only pinned/favorited skills"
+        aria-pressed={filterFavoritesOnly}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+          padding: "7px 12px",
+          borderRadius: 999,
+          background: filterFavoritesOnly ? "rgba(190, 223, 42, 0.18)" : "var(--bg-1)",
+          border: filterFavoritesOnly ? "1px solid rgba(190, 223, 42, 0.55)" : "1px solid var(--border)",
+          color: filterFavoritesOnly ? "var(--dt-lime)" : "var(--fg-2)",
+          fontSize: 12,
+          cursor: "pointer",
+          fontWeight: 500,
+        }}
+      >
+        <svg width="12" height="12" viewBox="0 0 24 24" fill={filterFavoritesOnly ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2"><path d="M12 17.27l5.18 3.13-1.37-5.92L20.5 9.5l-6.06-.52L12 3.5l-2.44 5.48L3.5 9.5l4.69 4.98-1.37 5.92z" /></svg>
+        Favorites
+      </button>
+      <MultiChip
+        label="All sources"
+        values={filterSources}
+        options={Array.from(sourceCounts.entries()).map(([s, n]) => ({ value: s, label: s, count: n }))}
+        onChange={setFilterSources}
+      />
+      <ChipDropdown
+        label="All categories"
+        value={filterCategory}
+        options={[{ value: "all", label: "All categories" }, ...availableCategories.map((c) => ({ value: c, label: c }))]}
+        onChange={setFilterCategory}
+        active={filterCategory !== "all"}
+      />
+      <ChipDropdown
+        label="Any platform"
+        value={filterPlatform}
+        options={[{ value: "all", label: "Any platform" }, ...allPlatforms.map((p) => ({ value: p, label: p }))]}
+        onChange={setFilterPlatform}
+        active={filterPlatform !== "all"}
+      />
+      <SliderChip
+        label="Any tokens"
+        value={maxTokenWeightFilter}
+        max={maxTokenWeightInSkills}
+        step={500}
+        onChange={setMaxTokenWeightFilter}
+        formatValue={(v) => `≤ ${v >= 1000 ? `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}k` : v} tokens`}
+      />
+      {activeExtras.has("toolTarget") && (
+        <ChipDropdown
+          label="Tool target"
+          value={filterToolTarget}
+          options={[{ value: "all", label: "Any tool" }, ...allToolTargets.map((t) => ({ value: t, label: t }))]}
+          onChange={(v) => { setFilterToolTarget(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("toolTarget"); return ns; }); }}
+          active={filterToolTarget !== "all"}
+        />
+      )}
+      {activeExtras.has("dependency") && (
+        <ChipDropdown
+          label="Dependency"
+          value={filterDependency}
+          options={[{ value: "all", label: "Any dep" }, ...allDependencies.map((d) => ({ value: d, label: d }))]}
+          onChange={(v) => { setFilterDependency(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("dependency"); return ns; }); }}
+          active={filterDependency !== "all"}
+        />
+      )}
+      {activeExtras.has("timeRange") && (
+        <ChipDropdown
+          label="Any time"
+          value={filterTimeRange}
+          options={[
+            { value: "all", label: "Any time" },
+            { value: "24h", label: "Last 24 hours" },
+            { value: "7d", label: "Last 7 days" },
+            { value: "30d", label: "Last 30 days" },
+            { value: "90d", label: "Last 90 days" },
+          ]}
+          onChange={(v) => { setFilterTimeRange(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("timeRange"); return ns; }); }}
+          active={filterTimeRange !== "all"}
+        />
+      )}
+      {activeExtras.has("stale") && (
+        <button
+          onClick={() => { setFilterStaleOnly(false); setActiveExtras((s) => { const ns = new Set(s); ns.delete("stale"); return ns; }); }}
+          style={{
+            display: "inline-flex", alignItems: "center", gap: 8,
+            padding: "7px 12px", borderRadius: 999,
+            background: "rgba(224, 168, 0, 0.12)", border: "1px solid rgba(224, 168, 0, 0.5)",
+            color: "var(--warn)", fontSize: 12, cursor: "pointer", fontWeight: 500,
+          }}
+        >
+          Stale (&gt; 30 days)
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6L6 18M6 6l12 12" /></svg>
+        </button>
+      )}
+      {activeExtras.has("visibility") && (
+        <ChipDropdown
+          label="Visibility"
+          value={filterVisibility}
+          options={[
+            { value: "all", label: "Any visibility" },
+            { value: "private", label: "Private only" },
+            { value: "shared", label: "Shared only" },
+          ]}
+          onChange={(v) => { setFilterVisibility(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("visibility"); return ns; }); }}
+          active={filterVisibility !== "all"}
+        />
+      )}
+      <AddFilterChip
+        available={[
+          { key: "toolTarget", label: "Tool target" },
+          { key: "dependency", label: "Dependency" },
+          { key: "timeRange", label: "Time range" },
+          { key: "stale", label: "Stale only (>30d)" },
+          { key: "visibility", label: "Visibility (private/shared)" },
+        ].filter((opt) => !activeExtras.has(opt.key))}
+        onAdd={(key) => {
+          setActiveExtras((s) => new Set([...s, key]));
+          if (key === "stale") setFilterStaleOnly(true);
+        }}
+      />
+    </>
+  );
+
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
     <div style={{ background: "var(--bg)", color: "var(--fg)", minHeight: "100%" }}>
       {/* Page header */}
-      <div style={{ padding: "32px 36px 24px", display: "flex", alignItems: "flex-end", gap: 24 }}>
+      <div
+        style={{
+          padding: isMobile ? "20px 16px 16px" : "32px 36px 24px",
+          display: "flex",
+          flexDirection: isMobile ? "column" : "row",
+          alignItems: isMobile ? "stretch" : "flex-end",
+          gap: isMobile ? 16 : 24,
+        }}
+      >
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--fg-3)", marginBottom: 10 }}>
             <span>Library</span>
             <span style={{ width: 4, height: 4, borderRadius: "50%", background: "var(--fg-mute)" }} />
             <span style={{ color: "var(--fg-2)" }}>Skills</span>
           </div>
-          <h1 style={{ fontSize: 30, fontWeight: 600, letterSpacing: "-0.015em", margin: 0 }}>Skills catalog</h1>
-          <p style={{ fontSize: 14, color: "var(--fg-2)", margin: "6px 0 0", maxWidth: 560, lineHeight: 1.5 }}>
+          <h1 style={{ fontSize: isMobile ? 24 : 30, fontWeight: 600, letterSpacing: "-0.015em", margin: 0 }}>Skills catalog</h1>
+          <p style={{ fontSize: isMobile ? 13 : 14, color: "var(--fg-2)", margin: "6px 0 0", maxWidth: 560, lineHeight: 1.5 }}>
             {skills.length} reusable agent skill{skills.length !== 1 ? "s" : ""} across {sourceCounts.size} source{sourceCounts.size !== 1 ? "s" : ""}. Browse, search, and install into your fieldcraft context.
           </p>
         </div>
-        <div style={{ marginLeft: "auto", display: "flex", gap: 10 }}>
+        <div style={{ marginLeft: isMobile ? 0 : "auto", display: "flex", gap: 10 }}>
           <button
             onClick={() => setShowDownloadAllConfirm(true)}
             disabled={skills.length === 0 || downloadingAll}
+            title={isMobile ? "Download all skills as ZIP" : undefined}
+            aria-label="Download all skills"
             style={{
-              padding: "10px 16px",
+              padding: isMobile ? "10px 14px" : "10px 16px",
               borderRadius: 8,
               border: "1px solid var(--border)",
               color: "var(--fg)",
@@ -1497,13 +1650,16 @@ export const SkillsPage = () => {
               fontWeight: 500,
               display: "inline-flex",
               alignItems: "center",
+              justifyContent: "center",
               gap: 8,
               cursor: skills.length === 0 ? "not-allowed" : "pointer",
               opacity: skills.length === 0 ? 0.5 : 1,
             }}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
-            {downloadingAll && downloadAllProgress ? `${downloadAllProgress[0]}/${downloadAllProgress[1]}` : "Download all"}
+            {isMobile
+              ? (downloadingAll && downloadAllProgress ? `${downloadAllProgress[0]}/${downloadAllProgress[1]}` : null)
+              : (downloadingAll && downloadAllProgress ? `${downloadAllProgress[0]}/${downloadAllProgress[1]}` : "Download all")}
           </button>
           <button
             onClick={() => setUploadOpen(true)}
@@ -1517,9 +1673,11 @@ export const SkillsPage = () => {
               fontWeight: 600,
               display: "inline-flex",
               alignItems: "center",
+              justifyContent: "center",
               gap: 8,
               cursor: "pointer",
               boxShadow: "0 1px 0 rgba(255,255,255,0.08) inset",
+              flex: isMobile ? 1 : "0 0 auto",
             }}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 5v14M5 12h14" /></svg>
@@ -1530,7 +1688,7 @@ export const SkillsPage = () => {
 
       {/* Toasts */}
       {toasts.length > 0 && (
-        <div style={{ padding: "0 36px 12px", display: "flex", flexDirection: "column", gap: 6 }}>
+        <div style={{ padding: isMobile ? "0 16px 12px" : "0 36px 12px", display: "flex", flexDirection: "column", gap: 6 }}>
           {toasts.map((t) => (
             <div
               key={t.id}
@@ -1550,7 +1708,14 @@ export const SkillsPage = () => {
       )}
 
       {/* Stat strip */}
-      <div style={{ padding: "0 36px 28px", display: "grid", gridTemplateColumns: "1.1fr 1.1fr 1.1fr 1.6fr 2fr", gap: 16 }}>
+      <div
+        style={{
+          padding: isMobile ? "0 16px 20px" : "0 36px 28px",
+          display: "grid",
+          gridTemplateColumns: isMobile ? "1fr" : "1.1fr 1.1fr 1.1fr 1.6fr 2fr",
+          gap: isMobile ? 10 : 16,
+        }}
+      >
         <div style={statStyle}>
           <div style={statLabelStyle}>Total skills</div>
           <div style={statNumStyle}>{skills.length}</div>
@@ -1590,10 +1755,10 @@ export const SkillsPage = () => {
       {/* Toolbar */}
       <div
         style={{
-          padding: "14px 36px",
+          padding: isMobile ? "10px 16px" : "14px 36px",
           display: "flex",
           alignItems: "center",
-          gap: 12,
+          gap: isMobile ? 8 : 12,
           borderTop: "1px solid var(--border-soft)",
           borderBottom: "1px solid var(--border-soft)",
           background: "rgba(19, 24, 38, 0.6)",
@@ -1604,140 +1769,39 @@ export const SkillsPage = () => {
           flexWrap: "wrap",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 8, background: "var(--bg-1)", border: "1px solid var(--border)", borderRadius: 8, padding: "8px 12px", flex: "0 0 280px", color: "var(--fg-3)" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, background: "var(--bg-1)", border: "1px solid var(--border)", borderRadius: 8, padding: "8px 12px", flex: isMobile ? "1 1 auto" : "0 0 280px", color: "var(--fg-3)", minWidth: 0 }}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.3-4.3" /></svg>
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={skills.length > 0 ? `Search ${skills.length} skill${skills.length !== 1 ? "s" : ""}…` : "Search skills…"}
-            style={{ background: "transparent", border: "none", outline: "none", color: "var(--fg)", fontSize: 13, flex: 1 }}
+            style={{ background: "transparent", border: "none", outline: "none", color: "var(--fg)", fontSize: 13, flex: 1, minWidth: 0 }}
           />
         </div>
-        <button
-          onClick={() => setFilterFavoritesOnly((v) => !v)}
-          title="Show only pinned/favorited skills"
-          aria-pressed={filterFavoritesOnly}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "7px 12px",
-            borderRadius: 999,
-            background: filterFavoritesOnly ? "rgba(190, 223, 42, 0.18)" : "var(--bg-1)",
-            border: filterFavoritesOnly ? "1px solid rgba(190, 223, 42, 0.55)" : "1px solid var(--border)",
-            color: filterFavoritesOnly ? "var(--dt-lime)" : "var(--fg-2)",
-            fontSize: 12,
-            cursor: "pointer",
-            fontWeight: 500,
-          }}
-        >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill={filterFavoritesOnly ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2"><path d="M12 17.27l5.18 3.13-1.37-5.92L20.5 9.5l-6.06-.52L12 3.5l-2.44 5.48L3.5 9.5l4.69 4.98-1.37 5.92z" /></svg>
-          Favorites
-        </button>
-        <MultiChip
-          label="All sources"
-          values={filterSources}
-          options={Array.from(sourceCounts.entries()).map(([s, n]) => ({ value: s, label: s, count: n }))}
-          onChange={setFilterSources}
-        />
-        <ChipDropdown
-          label="All categories"
-          value={filterCategory}
-          options={[{ value: "all", label: "All categories" }, ...availableCategories.map((c) => ({ value: c, label: c }))]}
-          onChange={setFilterCategory}
-          active={filterCategory !== "all"}
-        />
-        <ChipDropdown
-          label="Any platform"
-          value={filterPlatform}
-          options={[{ value: "all", label: "Any platform" }, ...allPlatforms.map((p) => ({ value: p, label: p }))]}
-          onChange={setFilterPlatform}
-          active={filterPlatform !== "all"}
-        />
-        <SliderChip
-          label="Any tokens"
-          value={maxTokenWeightFilter}
-          max={maxTokenWeightInSkills}
-          step={500}
-          onChange={setMaxTokenWeightFilter}
-          formatValue={(v) => `≤ ${v >= 1000 ? `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}k` : v} tokens`}
-        />
-
-        {activeExtras.has("toolTarget") && (
-          <ChipDropdown
-            label="Tool target"
-            value={filterToolTarget}
-            options={[{ value: "all", label: "Any tool" }, ...allToolTargets.map((t) => ({ value: t, label: t }))]}
-            onChange={(v) => { setFilterToolTarget(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("toolTarget"); return ns; }); }}
-            active={filterToolTarget !== "all"}
-          />
-        )}
-        {activeExtras.has("dependency") && (
-          <ChipDropdown
-            label="Dependency"
-            value={filterDependency}
-            options={[{ value: "all", label: "Any dep" }, ...allDependencies.map((d) => ({ value: d, label: d }))]}
-            onChange={(v) => { setFilterDependency(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("dependency"); return ns; }); }}
-            active={filterDependency !== "all"}
-          />
-        )}
-        {activeExtras.has("timeRange") && (
-          <ChipDropdown
-            label="Any time"
-            value={filterTimeRange}
-            options={[
-              { value: "all", label: "Any time" },
-              { value: "24h", label: "Last 24 hours" },
-              { value: "7d", label: "Last 7 days" },
-              { value: "30d", label: "Last 30 days" },
-              { value: "90d", label: "Last 90 days" },
-            ]}
-            onChange={(v) => { setFilterTimeRange(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("timeRange"); return ns; }); }}
-            active={filterTimeRange !== "all"}
-          />
-        )}
-        {activeExtras.has("stale") && (
+        {isMobile && (
           <button
-            onClick={() => { setFilterStaleOnly(false); setActiveExtras((s) => { const ns = new Set(s); ns.delete("stale"); return ns; }); }}
+            onClick={() => setMobileFiltersOpen(true)}
             style={{
-              display: "inline-flex", alignItems: "center", gap: 8,
-              padding: "7px 12px", borderRadius: 999,
-              background: "rgba(224, 168, 0, 0.12)", border: "1px solid rgba(224, 168, 0, 0.5)",
-              color: "var(--warn)", fontSize: 12, cursor: "pointer", fontWeight: 500,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "8px 12px",
+              borderRadius: 8,
+              background: activeFilterCount > 0 ? "rgba(111, 45, 168, 0.14)" : "var(--bg-1)",
+              border: `1px solid ${activeFilterCount > 0 ? "rgba(111, 45, 168, 0.4)" : "var(--border)"}`,
+              color: activeFilterCount > 0 ? "var(--fg)" : "var(--fg-2)",
+              fontSize: 12,
+              cursor: "pointer",
+              fontWeight: 500,
+              flexShrink: 0,
             }}
           >
-            Stale (&gt; 30 days)
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M18 6L6 18M6 6l12 12" /></svg>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z" /></svg>
+            Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
           </button>
         )}
-        {activeExtras.has("visibility") && (
-          <ChipDropdown
-            label="Visibility"
-            value={filterVisibility}
-            options={[
-              { value: "all", label: "Any visibility" },
-              { value: "private", label: "Private only" },
-              { value: "shared", label: "Shared only" },
-            ]}
-            onChange={(v) => { setFilterVisibility(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("visibility"); return ns; }); }}
-            active={filterVisibility !== "all"}
-          />
-        )}
-
-        <AddFilterChip
-          available={[
-            { key: "toolTarget", label: "Tool target" },
-            { key: "dependency", label: "Dependency" },
-            { key: "timeRange", label: "Time range" },
-            { key: "stale", label: "Stale only (>30d)" },
-            { key: "visibility", label: "Visibility (private/shared)" },
-          ].filter((opt) => !activeExtras.has(opt.key))}
-          onAdd={(key) => {
-            setActiveExtras((s) => new Set([...s, key]));
-            if (key === "stale") setFilterStaleOnly(true);
-          }}
-        />
-        <div style={{ marginLeft: "auto", display: "flex", background: "var(--bg-1)", border: "1px solid var(--border)", borderRadius: 8, padding: 3 }}>
+        {!isMobile && filterChipsJsx}
+        {!isMobile && <div style={{ marginLeft: "auto", display: "flex", background: "var(--bg-1)", border: "1px solid var(--border)", borderRadius: 8, padding: 3 }}>
           <button
             onClick={() => setViewMode("grid")}
             title="Grid view"
@@ -1772,15 +1836,15 @@ export const SkillsPage = () => {
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" /></svg>
           </button>
-        </div>
+        </div>}
       </div>
 
       {/* Catalog */}
       <div style={{
-        padding: "24px 36px 48px",
+        padding: isMobile ? "16px 16px 80px" : "24px 36px 48px",
         display: "grid",
-        gridTemplateColumns: viewMode === "grid" ? "repeat(auto-fill, minmax(340px, 1fr))" : "1fr",
-        gap: 18,
+        gridTemplateColumns: isMobile ? "1fr" : (effectiveViewMode === "grid" ? "repeat(auto-fill, minmax(340px, 1fr))" : "1fr"),
+        gap: isMobile ? 12 : 18,
       }}>
         {loading ? (
           <div style={{ gridColumn: "1 / -1", padding: 48 }}>
@@ -1797,7 +1861,7 @@ export const SkillsPage = () => {
             <SkillCard
               key={skill.id}
               skill={skill}
-              viewMode={viewMode}
+              viewMode={effectiveViewMode}
               downloadEvents={downloadEvents.filter((e) => e.skillId === skill.id)}
               categoryColor={categoryColorMap.get(skill.category ?? "Uncategorized") ?? "var(--fg-mute)"}
               categories={allCategoryNames}
@@ -1828,6 +1892,89 @@ export const SkillsPage = () => {
         }}
       />
 
+      {/* Mobile filter drawer — bottom sheet that hosts the chip set */}
+      {isMobile && mobileFiltersOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0, 0, 0, 0.55)",
+            zIndex: 950,
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "flex-end",
+          }}
+          onClick={(e) => { if (e.target === e.currentTarget) setMobileFiltersOpen(false); }}
+        >
+          <div
+            style={{
+              background: "var(--bg-1)",
+              borderTop: "1px solid var(--border)",
+              borderTopLeftRadius: 16,
+              borderTopRightRadius: 16,
+              padding: "16px 20px calc(20px + env(safe-area-inset-bottom))",
+              display: "flex",
+              flexDirection: "column",
+              gap: 14,
+              maxHeight: "85vh",
+              overflowY: "auto",
+              color: "var(--fg)",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <span style={{ fontSize: 15, fontWeight: 600 }}>
+                Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+              </span>
+              <button
+                onClick={() => {
+                  setFilterFavoritesOnly(false);
+                  setFilterSources([]);
+                  setFilterCategory("all");
+                  setFilterPlatform("all");
+                  setMaxTokenWeightFilter(0);
+                  setFilterToolTarget("all");
+                  setFilterDependency("all");
+                  setFilterTimeRange("all");
+                  setFilterStaleOnly(false);
+                  setFilterVisibility("all");
+                  setActiveExtras(new Set());
+                }}
+                disabled={activeFilterCount === 0}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: activeFilterCount === 0 ? "var(--fg-mute)" : "var(--dt-blue)",
+                  fontSize: 12,
+                  cursor: activeFilterCount === 0 ? "not-allowed" : "pointer",
+                  padding: 0,
+                }}
+              >
+                Clear all
+              </button>
+              <button
+                onClick={() => setMobileFiltersOpen(false)}
+                style={{
+                  marginLeft: "auto",
+                  padding: "8px 18px",
+                  borderRadius: 8,
+                  border: "none",
+                  background: "var(--dt-purple)",
+                  color: "#fff",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Done
+              </button>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {filterChipsJsx}
+            </div>
+          </div>
+        </div>
+      )}
+
       <UploadModal
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
@@ -1851,7 +1998,29 @@ export const SkillsPage = () => {
       )}
 
       {downloadingAll && downloadAllProgress && (
-        <div style={{ position: "fixed", bottom: 24, right: 24, zIndex: 900, background: "var(--bg-1)", border: "1px solid var(--border)", borderRadius: 8, padding: "16px 24px", minWidth: 240 }}>
+        <div
+          style={{
+            position: "fixed",
+            zIndex: 900,
+            background: "var(--bg-1)",
+            border: "1px solid var(--border)",
+            ...(isMobile
+              ? {
+                  left: 12,
+                  right: 12,
+                  bottom: `calc(12px + env(safe-area-inset-bottom))`,
+                  borderRadius: 10,
+                  padding: "14px 18px",
+                }
+              : {
+                  bottom: 24,
+                  right: 24,
+                  borderRadius: 8,
+                  padding: "16px 24px",
+                  minWidth: 240,
+                }),
+          }}
+        >
           <div style={{ fontSize: 13, fontWeight: 600, color: "var(--dt-blue)", marginBottom: 8 }}>
             Building ZIP… {downloadAllProgress[0]}/{downloadAllProgress[1]}
           </div>
