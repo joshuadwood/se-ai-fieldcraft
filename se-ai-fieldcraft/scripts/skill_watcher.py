@@ -345,30 +345,101 @@ def log(msg: str) -> None:
     print(f"[{ts}] {msg}", flush=True)
 
 
+def _bump_version(current: str, versioned_at: str) -> tuple[str, str]:
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    new_versioned_at = now.isoformat()
+    if not current:
+        return "1.0", new_versioned_at
+    parts = current.split(".")
+    maj = int(parts[0]) if parts else 1
+    min_ = int(parts[1]) if len(parts) > 1 else 0
+    today = now.strftime("%Y-%m-%d")
+    last_day = versioned_at[:10] if versioned_at and len(versioned_at) >= 10 else ""
+    if today == last_day:
+        min_ += 1
+    else:
+        maj += 1
+        min_ = 0
+    return f"{maj}.{min_}", new_versioned_at
+
+
+def _enrich_and_patch(
+    client: "DTDocumentClient",
+    doc_id: str,
+    skill: dict,
+    all_skill_names: list[str],
+    anthropic_key: str,
+    anthropic_model: str,
+) -> None:
+    log(f"      enriching {skill['name']} ...")
+    try:
+        trigger_prompt = (
+            "Analyze this skill file and return exactly 3-5 short trigger phrases "
+            "(each under 10 words) describing when a user would invoke this skill. "
+            "Return ONLY a valid JSON array of strings, nothing else.\n\n"
+            + skill["content"][:4000]
+        )
+        triggers = call_anthropic(trigger_prompt, anthropic_key, anthropic_model)[:5]
+        skill["context_triggers"] = triggers
+    except Exception as e:
+        log(f"WARN  context_triggers enrichment failed for {skill['name']}: {e}")
+        skill.setdefault("context_triggers", [])
+
+    deps: list[str] = []
+    if all_skill_names:
+        try:
+            name_list = ", ".join(all_skill_names[:60])
+            deps_prompt = (
+                "Analyze this skill and identify which of the following existing skills "
+                "it depends on or works best with. Return ONLY a valid JSON array of skill "
+                "names chosen from the provided list, nothing else. Return [] if none apply.\n\n"
+                f"Existing skills: {name_list}\n\nSkill:\n{skill['content'][:3000]}"
+            )
+            raw_deps = call_anthropic(deps_prompt, anthropic_key, anthropic_model)
+            name_set = set(all_skill_names)
+            deps = [d for d in raw_deps if d in name_set]
+        except Exception as e:
+            log(f"WARN  depends_on enrichment failed for {skill['name']}: {e}")
+    skill["depends_on"] = deps
+
+    try:
+        version = client.get_doc_version(doc_id)
+        client.update_skill_content(doc_id, version, skill)
+        log(f"      enriched: {len(skill.get('context_triggers', []))} trigger(s), {len(deps)} dep(s)")
+    except Exception as e:
+        log(f"WARN  enrichment patch failed for {skill['name']}: {e}")
+
+
 def run_once(
-    client: DTDocumentClient,
+    client: "DTDocumentClient",
     directory: str,
     source: str,
     dry_run: bool,
     anthropic_key: str = "",
     anthropic_model: str = "claude-haiku-4-5-20251001",
 ) -> int:
-    """Single scan-and-upload cycle. Returns count of uploaded skills."""
+    """Single scan-and-upload cycle. Returns count of new + updated skills."""
     log(f"Scanning {directory} ...")
 
-    all_skill_names: list[str] = []  # for depends_on enrichment
+    # name (lower) → doc id — for staleness detection
+    existing_by_name: dict[str, str] = {}
+    all_skill_names: list[str] = []
     if dry_run:
-        existing_names: set[str] = set()
         log("Remote: (skipped in dry-run mode)")
     else:
         try:
-            existing = client.list_skills()
+            remote_docs = client.list_skills()
         except requests.HTTPError as e:
             log(f"ERROR listing skills: {e}")
             return 0
-        existing_names = {doc.get("name", "").lower() for doc in existing}
-        all_skill_names = [doc["name"] for doc in existing if doc.get("name")]
-        log(f"Remote: {len(existing_names)} skill(s) already uploaded")
+        for doc in remote_docs:
+            name = doc.get("name", "")
+            doc_id = doc.get("id", "")
+            if name and doc_id:
+                existing_by_name[name.lower()] = doc_id
+                all_skill_names.append(name)
+        log(f"Remote: {len(existing_by_name)} skill(s) already uploaded")
 
     skill_files = find_skill_files(directory)
     log(f"Local:  {len(skill_files)} SKILL.md file(s) found")
@@ -382,9 +453,84 @@ def run_once(
             log(f"WARN  parse error {filepath}: {e}")
             continue
 
-        if skill["name"].lower() in existing_names:
+        file_mtime = os.path.getmtime(filepath)  # seconds since epoch
+        existing_id = existing_by_name.get(skill["name"].lower())
+
+        if existing_id:
+            if dry_run:
+                log(f"DRY   would check staleness: {skill['name']}")
+                continue
+            # Fetch remote content to compare timestamps
+            try:
+                remote_content = client.get_doc_content(existing_id)
+            except Exception as e:
+                log(f"WARN  cannot fetch content for {skill['name']}: {e}")
+                continue
+
+            remote_ts = remote_content.get("versionedAt") or remote_content.get("uploadedAt", "")
+            try:
+                from datetime import datetime, timezone
+                remote_dt = datetime.fromisoformat(remote_ts.replace("Z", "+00:00")) if remote_ts else datetime.min.replace(tzinfo=timezone.utc)
+                remote_mtime = remote_dt.timestamp()
+            except Exception:
+                remote_mtime = 0.0
+
+            if file_mtime <= remote_mtime:
+                log(f"UP-TO-DATE {skill['name']}")
+                continue
+
+            log(f"STALE {skill['name']} (local newer) — updating")
+
+            # Bump version
+            new_version, new_versioned_at = _bump_version(
+                remote_content.get("version", ""),
+                remote_content.get("versionedAt", ""),
+            )
+
+            # Build snapshot and updated content
+            snapshot = {
+                "version": remote_content.get("version", ""),
+                "versionedAt": remote_ts,
+                "content": remote_content.get("content", ""),
+            }
+            history = list(remote_content.get("versionHistory") or [])
+            history.append(snapshot)
+
+            remote_content.update({
+                "content": skill["content"],
+                "description": skill["description"],
+                "category": skill["category"],
+                "tags": skill["tags"],
+                "tools": skill["tools"],
+                "model": skill.get("model"),
+                "summary": skill["summary"],
+                "bodyLineCount": skill["bodyLineCount"],
+                "uploadedAt": skill["uploadedAt"],
+                "source": source,
+                "version": new_version,
+                "versionedAt": new_versioned_at,
+                "versionHistory": history,
+                "context_triggers": [],
+                "depends_on": [],
+            })
+
+            try:
+                lock_ver = client.get_doc_version(existing_id)
+                client.update_skill_content_raw(existing_id, lock_ver, remote_content)
+                log(f"OK    updated: {skill['name']} → v{new_version}")
+            except Exception as e:
+                log(f"ERROR updating {skill['name']}: {e}")
+                continue
+
+            if anthropic_key:
+                skill_for_enrich = {**remote_content, "name": skill["name"]}
+                _enrich_and_patch(client, existing_id, skill_for_enrich, all_skill_names, anthropic_key, anthropic_model)
+
+            all_skill_names.append(skill["name"])
+            uploaded += 1
             continue
 
+        # New skill
         if dry_run:
             log(f"DRY   would upload: {skill['name']} ({skill['category']})")
             uploaded += 1
@@ -394,60 +540,22 @@ def run_once(
             result = client.upload_skill(skill, source)
             doc_id = result.get("id", "?")
             log(f"OK    uploaded: {skill['name']} → doc {doc_id}")
-            existing_names.add(skill["name"].lower())
+            existing_by_name[skill["name"].lower()] = doc_id
         except requests.HTTPError as e:
             log(f"ERROR uploading {skill['name']}: {e} — {e.response.text[:200]}")
             continue
 
-        # Enrich if an Anthropic key is configured
         if anthropic_key and doc_id != "?":
-            log(f"      enriching {skill['name']} ...")
-            skill_with_source = {**skill, "source": source}
-
-            try:
-                trigger_prompt = (
-                    "Analyze this skill file and return exactly 3-5 short trigger phrases "
-                    "(each under 10 words) describing when a user would invoke this skill. "
-                    "Return ONLY a valid JSON array of strings, nothing else.\n\n"
-                    + skill["content"][:4000]
-                )
-                triggers = call_anthropic(trigger_prompt, anthropic_key, anthropic_model)[:5]
-                skill_with_source["context_triggers"] = triggers
-            except Exception as e:
-                log(f"WARN  context_triggers enrichment failed for {skill['name']}: {e}")
-                skill_with_source["context_triggers"] = []
-
-            deps: list[str] = []
-            if all_skill_names:
-                try:
-                    name_list = ", ".join(all_skill_names[:60])
-                    deps_prompt = (
-                        "Analyze this skill and identify which of the following existing skills "
-                        "it depends on or works best with. Return ONLY a valid JSON array of skill "
-                        "names chosen from the provided list, nothing else. Return [] if none apply.\n\n"
-                        f"Existing skills: {name_list}\n\nSkill:\n{skill['content'][:3000]}"
-                    )
-                    raw_deps = call_anthropic(deps_prompt, anthropic_key, anthropic_model)
-                    name_set = set(all_skill_names)
-                    deps = [d for d in raw_deps if d in name_set]
-                except Exception as e:
-                    log(f"WARN  depends_on enrichment failed for {skill['name']}: {e}")
-            skill_with_source["depends_on"] = deps
-
-            try:
-                version = client.get_doc_version(doc_id)
-                client.update_skill_content(doc_id, version, skill_with_source)
-                log(f"      enriched: {len(skill_with_source['context_triggers'])} trigger(s), {len(deps)} dep(s)")
-            except Exception as e:
-                log(f"WARN  enrichment patch failed for {skill['name']}: {e}")
+            skill_for_enrich = {**skill, "source": source}
+            _enrich_and_patch(client, doc_id, skill_for_enrich, all_skill_names, anthropic_key, anthropic_model)
 
         all_skill_names.append(skill["name"])
         uploaded += 1
 
     if uploaded == 0:
-        log("No new skills to upload.")
+        log("No new or updated skills.")
     else:
-        log(f"Done. {uploaded} skill(s) {'would be ' if dry_run else ''}uploaded.")
+        log(f"Done. {uploaded} skill(s) {'would be ' if dry_run else ''}processed.")
 
     return uploaded
 

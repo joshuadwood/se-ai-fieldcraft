@@ -633,6 +633,75 @@ func (c *DTClient) updateSkillContent(id, version string, skill *Skill) error {
 	return nil
 }
 
+func (c *DTClient) getDocContent(id string) (map[string]any, error) {
+	url := fmt.Sprintf("%s/platform/document/v1/documents/%s/content", c.baseURL, id)
+	req, _ := http.NewRequest("GET", url, nil)
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 200))
+	}
+	var result map[string]any
+	json.Unmarshal(body, &result)
+	return result, nil
+}
+
+func (c *DTClient) updateSkillContentRaw(id, version string, content map[string]any) error {
+	contentBytes, _ := json.Marshal(content)
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	ch := make(textproto.MIMEHeader)
+	ch.Set("Content-Disposition", `form-data; name="content"; filename="skill.json"`)
+	ch.Set("Content-Type", "application/json")
+	part, _ := w.CreatePart(ch)
+	part.Write(contentBytes)
+	w.Close()
+	url := fmt.Sprintf("%s/platform/document/v1/documents/%s/content?optimistic-locking-version=%s",
+		c.baseURL, id, urlEncode(version))
+	req, _ := http.NewRequest("PUT", url, &body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	resp, err := c.do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(b), 200))
+	}
+	return nil
+}
+
+func bumpSkillVersion(current, versionedAt string) (string, string) {
+	now := time.Now().UTC()
+	newVersionedAt := now.Format(time.RFC3339)
+	if current == "" {
+		return "1.0", newVersionedAt
+	}
+	parts := strings.SplitN(current, ".", 2)
+	maj, min := 1, 0
+	fmt.Sscanf(parts[0], "%d", &maj)
+	if len(parts) == 2 {
+		fmt.Sscanf(parts[1], "%d", &min)
+	}
+	today := now.Format("2006-01-02")
+	lastDay := ""
+	if len(versionedAt) >= 10 {
+		lastDay = versionedAt[:10]
+	}
+	if today == lastDay {
+		min++
+	} else {
+		maj++
+		min = 0
+	}
+	return fmt.Sprintf("%d.%d", maj, min), newVersionedAt
+}
+
 // ── Anthropic enrichment ──────────────────────────────────────────────────────
 
 func callAnthropic(prompt, apiKey, model string) ([]string, error) {
@@ -743,11 +812,64 @@ func minInt(a, b int) int {
 	return b
 }
 
+// enrichAndPatch calls Anthropic and writes context_triggers + depends_on back to the document.
+func enrichAndPatch(client *DTClient, docID string, skill *Skill, allSkillNames []string, cfg Config) {
+	logf("      enriching %s ...", skill.Name)
+
+	triggerPrompt := fmt.Sprintf(
+		"Analyze this skill file and return exactly 3-5 short trigger phrases (each under 10 words) describing when a user would invoke this skill. Return ONLY a valid JSON array of strings, nothing else.\n\n%s",
+		truncate(skill.Content, 4000))
+	triggers, err := callAnthropic(triggerPrompt, cfg.AnthropicKey, cfg.AnthropicModel)
+	if err != nil {
+		logf("WARN  context_triggers enrichment failed for %s: %v", skill.Name, err)
+	} else {
+		if len(triggers) > 5 {
+			triggers = triggers[:5]
+		}
+		skill.ContextTriggers = triggers
+	}
+
+	if len(allSkillNames) > 0 {
+		nameSlice := allSkillNames[:minInt(60, len(allSkillNames))]
+		depsPrompt := fmt.Sprintf(
+			"Analyze this skill and identify which of the following existing skills it depends on or works best with. Return ONLY a valid JSON array of skill names chosen from the provided list, nothing else. Return [] if none apply.\n\nExisting skills: %s\n\nSkill:\n%s",
+			strings.Join(nameSlice, ", "), truncate(skill.Content, 3000))
+		rawDeps, err := callAnthropic(depsPrompt, cfg.AnthropicKey, cfg.AnthropicModel)
+		if err != nil {
+			logf("WARN  depends_on enrichment failed for %s: %v", skill.Name, err)
+		} else {
+			nameSet := map[string]bool{}
+			for _, n := range allSkillNames {
+				nameSet[n] = true
+			}
+			var deps []string
+			for _, d := range rawDeps {
+				if nameSet[d] {
+					deps = append(deps, d)
+				}
+			}
+			skill.DependsOn = deps
+		}
+	}
+
+	version, err := client.getDocVersion(docID)
+	if err != nil {
+		logf("WARN  could not get doc version for enrichment patch of %s: %v", skill.Name, err)
+		return
+	}
+	if err := client.updateSkillContent(docID, version, skill); err != nil {
+		logf("WARN  enrichment patch failed for %s: %v", skill.Name, err)
+	} else {
+		logf("      enriched: %d trigger(s), %d dep(s)", len(skill.ContextTriggers), len(skill.DependsOn))
+	}
+}
+
 func runOnce(client *DTClient, cfg Config) int {
 	logf("Scanning %s ...", cfg.Directory)
 
-	existingNames := map[string]bool{}
-	var allSkillNames []string // used for depends_on enrichment
+	// name (lower) → doc id; used for staleness detection
+	existingByName := map[string]string{}
+	var allSkillNames []string
 	if cfg.DryRun {
 		logf("Remote: (skipped in dry-run mode)")
 	} else {
@@ -757,12 +879,14 @@ func runOnce(client *DTClient, cfg Config) int {
 			return 0
 		}
 		for _, d := range docs {
-			if name, ok := d["name"].(string); ok {
-				existingNames[strings.ToLower(name)] = true
+			name, _ := d["name"].(string)
+			id, _ := d["id"].(string)
+			if name != "" && id != "" {
+				existingByName[strings.ToLower(name)] = id
 				allSkillNames = append(allSkillNames, name)
 			}
 		}
-		logf("Remote: %d skill(s) already uploaded", len(existingNames))
+		logf("Remote: %d skill(s) already uploaded", len(existingByName))
 	}
 
 	files, err := findSkillFiles(cfg.Directory)
@@ -780,9 +904,91 @@ func runOnce(client *DTClient, cfg Config) int {
 			logf("WARN  parse error %s: %v", path, err)
 			continue
 		}
-		if existingNames[strings.ToLower(skill.Name)] {
+
+		fileInfo, err := os.Stat(path)
+		if err != nil {
+			logf("WARN  cannot stat %s: %v", path, err)
 			continue
 		}
+		fileModTime := fileInfo.ModTime()
+
+		existingID, alreadyExists := existingByName[strings.ToLower(skill.Name)]
+
+		if alreadyExists {
+			if cfg.DryRun {
+				logf("DRY   would check staleness: %s", skill.Name)
+				continue
+			}
+			// Fetch remote content to compare timestamps
+			remoteContent, err := client.getDocContent(existingID)
+			if err != nil {
+				logf("WARN  cannot fetch content for %s: %v", skill.Name, err)
+				continue
+			}
+			remoteTs, _ := remoteContent["versionedAt"].(string)
+			if remoteTs == "" {
+				remoteTs, _ = remoteContent["uploadedAt"].(string)
+			}
+			remoteTime, _ := time.Parse(time.RFC3339, remoteTs)
+			if !fileModTime.After(remoteTime) {
+				logf("UP-TO-DATE %s", skill.Name)
+				continue
+			}
+			logf("STALE %s (local %s > remote %s) — updating",
+				skill.Name, fileModTime.Format("2006-01-02 15:04"), remoteTime.Format("2006-01-02 15:04"))
+
+			// Bump version and build updated document
+			curVersion, _ := remoteContent["version"].(string)
+			curVersionedAt, _ := remoteContent["versionedAt"].(string)
+			newVersion, newVersionedAt := bumpSkillVersion(curVersion, curVersionedAt)
+
+			snapshot, _ := json.Marshal(map[string]any{
+				"version":    curVersion,
+				"versionedAt": curVersionedAt,
+				"content":    remoteContent["content"],
+			})
+			var history []json.RawMessage
+			if h, _ := json.Marshal(remoteContent["versionHistory"]); len(h) > 2 {
+				json.Unmarshal(h, &history)
+			}
+			history = append(history, json.RawMessage(snapshot))
+
+			remoteContent["content"] = skill.Content
+			remoteContent["description"] = skill.Description
+			remoteContent["category"] = skill.Category
+			remoteContent["tags"] = skill.Tags
+			remoteContent["tools"] = skill.Tools
+			remoteContent["model"] = skill.Model
+			remoteContent["summary"] = skill.Summary
+			remoteContent["bodyLineCount"] = skill.BodyLineCount
+			remoteContent["uploadedAt"] = skill.UploadedAt
+			remoteContent["source"] = cfg.Source
+			remoteContent["version"] = newVersion
+			remoteContent["versionedAt"] = newVersionedAt
+			remoteContent["versionHistory"] = history
+			remoteContent["context_triggers"] = []string{}
+			remoteContent["depends_on"] = []string{}
+
+			lockVer, err := client.getDocVersion(existingID)
+			if err != nil {
+				logf("ERROR get lock version for %s: %v", skill.Name, err)
+				continue
+			}
+			if err := client.updateSkillContentRaw(existingID, lockVer, remoteContent); err != nil {
+				logf("ERROR updating %s: %v", skill.Name, err)
+				continue
+			}
+			logf("OK    updated: %s → v%s", skill.Name, newVersion)
+
+			if cfg.AnthropicKey != "" {
+				enrichAndPatch(client, existingID, skill, allSkillNames, cfg)
+			}
+			allSkillNames = append(allSkillNames, skill.Name)
+			uploaded++
+			continue
+		}
+
+		// New skill
 		if cfg.DryRun {
 			logf("DRY   would upload: %s (%s)", skill.Name, skill.Category)
 			uploaded++
@@ -794,58 +1000,11 @@ func runOnce(client *DTClient, cfg Config) int {
 			continue
 		}
 		logf("OK    uploaded: %s → doc %s", skill.Name, id)
-		existingNames[strings.ToLower(skill.Name)] = true
+		existingByName[strings.ToLower(skill.Name)] = id
 
-		// Enrich with Anthropic if a key is configured
 		if cfg.AnthropicKey != "" {
-			logf("      enriching %s ...", skill.Name)
-
-			triggerPrompt := fmt.Sprintf(
-				"Analyze this skill file and return exactly 3-5 short trigger phrases (each under 10 words) describing when a user would invoke this skill. Return ONLY a valid JSON array of strings, nothing else.\n\n%s",
-				truncate(skill.Content, 4000))
-			triggers, err := callAnthropic(triggerPrompt, cfg.AnthropicKey, cfg.AnthropicModel)
-			if err != nil {
-				logf("WARN  context_triggers enrichment failed for %s: %v", skill.Name, err)
-			} else {
-				if len(triggers) > 5 {
-					triggers = triggers[:5]
-				}
-				skill.ContextTriggers = triggers
-			}
-
-			if len(allSkillNames) > 0 {
-				nameSlice := allSkillNames[:minInt(60, len(allSkillNames))]
-				depsPrompt := fmt.Sprintf(
-					"Analyze this skill and identify which of the following existing skills it depends on or works best with. Return ONLY a valid JSON array of skill names chosen from the provided list, nothing else. Return [] if none apply.\n\nExisting skills: %s\n\nSkill:\n%s",
-					strings.Join(nameSlice, ", "), truncate(skill.Content, 3000))
-				rawDeps, err := callAnthropic(depsPrompt, cfg.AnthropicKey, cfg.AnthropicModel)
-				if err != nil {
-					logf("WARN  depends_on enrichment failed for %s: %v", skill.Name, err)
-				} else {
-					nameSet := map[string]bool{}
-					for _, n := range allSkillNames {
-						nameSet[n] = true
-					}
-					var deps []string
-					for _, d := range rawDeps {
-						if nameSet[d] {
-							deps = append(deps, d)
-						}
-					}
-					skill.DependsOn = deps
-				}
-			}
-
-			version, err := client.getDocVersion(id)
-			if err != nil {
-				logf("WARN  could not get doc version for enrichment patch of %s: %v", skill.Name, err)
-			} else if err := client.updateSkillContent(id, version, skill); err != nil {
-				logf("WARN  enrichment patch failed for %s: %v", skill.Name, err)
-			} else {
-				logf("      enriched: %d trigger(s), %d dep(s)", len(skill.ContextTriggers), len(skill.DependsOn))
-			}
+			enrichAndPatch(client, id, skill, allSkillNames, cfg)
 		}
-
 		allSkillNames = append(allSkillNames, skill.Name)
 		uploaded++
 	}

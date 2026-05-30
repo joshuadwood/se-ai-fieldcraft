@@ -1308,8 +1308,13 @@ export const SkillsPage = () => {
 
       const effectiveSource = source === "Other" && customSource.trim() ? customSource.trim() : source;
 
+      // Name → existing skill map for staleness comparison
+      const existingByName = new Map(skills.map((s) => [s.name.toLowerCase(), s]));
+
       setSaving(true);
-      let succeeded = 0;
+      let newCount = 0;
+      let updatedCount = 0;
+      let skippedCount = 0;
       const failures: string[] = [];
 
       for (const file of skillFiles) {
@@ -1319,6 +1324,19 @@ export const SkillsPage = () => {
           const parsed = parseSkillFile(file.name, text, path);
           const tokenWeight = computeTokenWeight(text);
           const toolTargets = scanToolTargets(text);
+
+          // Staleness check: skip if the local file is not newer than the remote skill
+          const existingSkill = existingByName.get(parsed.name.toLowerCase());
+          if (existingSkill) {
+            const fileModMs = file.lastModified;
+            const remoteMs = new Date(existingSkill.versionedAt ?? existingSkill.uploadedAt).getTime();
+            if (fileModMs <= remoteMs) {
+              log(`skip ${parsed.name}: local file (${new Date(fileModMs).toISOString()}) not newer than remote (${new Date(remoteMs).toISOString()})`);
+              skippedCount++;
+              continue;
+            }
+            log(`update ${parsed.name}: local file is newer — re-uploading`);
+          }
 
           const skillFolder = path.split("/").slice(0, -1).join("/");
           const refFiles = referencesByFolder.get(skillFolder) ?? [];
@@ -1355,9 +1373,11 @@ export const SkillsPage = () => {
             references,
           };
           const isPublic = settings?.documentVisibility === "public";
+          // saveSkill detects name collision and bumps version automatically
           const saved = await saveSkill(skill, isPublic);
-          succeeded += 1;
+          if (existingSkill) updatedCount++; else newCount++;
 
+          // Always enrich if a key is available
           if (anthropicKey) {
             const enrichConfig: EnrichConfig = {
               apiKey: anthropicKey,
@@ -1382,9 +1402,14 @@ export const SkillsPage = () => {
       }
 
       setSaving(false);
-      if (succeeded > 0) {
-        pushToast("success", `Saved ${succeeded} skill${succeeded === 1 ? "" : "s"}.`);
-        setUploadOpen(false);
+      const succeeded = newCount + updatedCount;
+      if (succeeded > 0 || skippedCount > 0) {
+        const parts: string[] = [];
+        if (newCount > 0) parts.push(`${newCount} new`);
+        if (updatedCount > 0) parts.push(`${updatedCount} updated`);
+        if (skippedCount > 0) parts.push(`${skippedCount} unchanged`);
+        pushToast("success", parts.join(" · ") + ".");
+        if (succeeded > 0) setUploadOpen(false);
       }
       if (failures.length > 0) {
         pushToast("error", `${failures.length} skill(s) failed to save. Open Debug Log for details.`);
