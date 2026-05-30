@@ -1183,11 +1183,43 @@ export const SystemPromptPage = () => {
     (skill: Skill) => {
       const skillPath = settings?.sourcePaths?.[skill.source] ?? "";
       const pathPart = skillPath ? ` at \`${skillPath}\`` : "";
-      const head = `- Consider using \`/${skill.name}\`${pathPart} to assist.`;
+      const lines: string[] = [];
+
+      // Primary line
+      lines.push(`- Consult skill \`${skill.name}\`${pathPart}.`);
+
+      // Context triggers (how/when to invoke)
       const triggers = skill.context_triggers ?? [];
-      const block = triggers.length > 0
-        ? `${head}\n${triggers.map((t) => `  - ${t}`).join("\n")}`
-        : head;
+      if (triggers.length > 0) {
+        lines.push(`  Triggers: ${triggers.join(" · ")}`);
+      }
+
+      // References
+      const refs = skill.references ?? [];
+      if (refs.length > 0) {
+        lines.push(
+          `  This skill has the following references, all of which can be found in the same directory as the skill:`
+        );
+        for (const ref of refs) {
+          lines.push(`  -- ${ref.filename}`);
+        }
+      }
+
+      // Depends-on — look up each dep name in skillsTable to get its description
+      const deps = skill.depends_on ?? [];
+      if (deps.length > 0) {
+        const byName = new Map(skillsTable.map((s) => [s.name.toLowerCase(), s]));
+        lines.push(
+          `  This skill depends on these other skills as relational knowledge:`
+        );
+        for (const depName of deps) {
+          const dep = byName.get(depName.toLowerCase());
+          const desc = dep?.description ?? dep?.summary ?? "";
+          lines.push(desc ? `  -- \`${depName}\` — ${desc}` : `  -- \`${depName}\``);
+        }
+      }
+
+      const block = lines.join("\n");
       setSections((prev) => {
         const tasksIdx = prev.findIndex((s) => s.name.toLowerCase() === "tasks");
         if (tasksIdx >= 0) {
@@ -1198,7 +1230,7 @@ export const SystemPromptPage = () => {
         return [...prev, { id: uid(), name: "Tasks", content: block }];
       });
     },
-    [settings]
+    [settings, skillsTable]
   );
 
   const handleRecommend = useCallback(async () => {
