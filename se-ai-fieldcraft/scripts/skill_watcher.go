@@ -34,18 +34,21 @@ import (
 // ── Config ────────────────────────────────────────────────────────────────────
 
 type Config struct {
-	Directory string
-	Token     string
-	Source    string
-	BaseURL   string
-	Interval  int
-	DryRun    bool
+	Directory      string
+	Token          string
+	Source         string
+	BaseURL        string
+	Interval       int
+	DryRun         bool
+	AnthropicKey   string
+	AnthropicModel string
 }
 
 var defaults = Config{
-	Source:   "Claude Code",
-	BaseURL:  "https://qof78400.apps.dynatrace.com",
-	Interval: 60,
+	Source:         "Claude Code",
+	BaseURL:        "https://qof78400.apps.dynatrace.com",
+	Interval:       60,
+	AnthropicModel: "claude-haiku-4-5-20251001",
 }
 
 // loadTOML parses a minimal subset of TOML: string, int, bool key=value pairs
@@ -141,6 +144,12 @@ func buildConfig(cfgPath string, flags map[string]string) (Config, error) {
 		if v, ok := raw["dry_run"]; ok {
 			cfg.DryRun = v == "true"
 		}
+		if v, ok := raw["anthropic_key"]; ok {
+			cfg.AnthropicKey = v
+		}
+		if v, ok := raw["anthropic_model"]; ok {
+			cfg.AnthropicModel = v
+		}
 	}
 
 	// CLI flags override
@@ -186,18 +195,20 @@ func logf(format string, args ...any) {
 // ── Skill parsing (mirrors skillParser.ts / skill_watcher.py) ─────────────────
 
 type Skill struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Description  string   `json:"description"`
-	Source       string   `json:"source"`
-	Category     string   `json:"category"`
-	Tags         []string `json:"tags"`
-	Tools        []string `json:"tools"`
-	Model        string   `json:"model,omitempty"`
-	Summary      string   `json:"summary"`
-	BodyLineCount int     `json:"bodyLineCount"`
-	Content      string   `json:"content"`
-	UploadedAt   string   `json:"uploadedAt"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Description     string   `json:"description"`
+	Source          string   `json:"source"`
+	Category        string   `json:"category"`
+	Tags            []string `json:"tags"`
+	Tools           []string `json:"tools"`
+	Model           string   `json:"model,omitempty"`
+	Summary         string   `json:"summary"`
+	BodyLineCount   int      `json:"bodyLineCount"`
+	Content         string   `json:"content"`
+	UploadedAt      string   `json:"uploadedAt"`
+	ContextTriggers []string `json:"context_triggers,omitempty"`
+	DependsOn       []string `json:"depends_on,omitempty"`
 }
 
 var categoryRules = []struct {
@@ -578,6 +589,118 @@ func (c *DTClient) uploadSkill(skill *Skill) (string, error) {
 	return id, nil
 }
 
+func (c *DTClient) getDocVersion(id string) (string, error) {
+	url := fmt.Sprintf("%s/platform/document/v1/documents/%s", c.baseURL, id)
+	req, _ := http.NewRequest("GET", url, nil)
+	resp, err := c.do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 200))
+	}
+	var meta map[string]any
+	json.Unmarshal(body, &meta)
+	version, _ := meta["version"].(string)
+	return version, nil
+}
+
+func (c *DTClient) updateSkillContent(id, version string, skill *Skill) error {
+	contentBytes, _ := json.Marshal(skill)
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	ch := make(textproto.MIMEHeader)
+	ch.Set("Content-Disposition", `form-data; name="content"; filename="skill.json"`)
+	ch.Set("Content-Type", "application/json")
+	part, _ := w.CreatePart(ch)
+	part.Write(contentBytes)
+	w.Close()
+	url := fmt.Sprintf("%s/platform/document/v1/documents/%s/content?optimistic-locking-version=%s",
+		c.baseURL, id, urlEncode(version))
+	req, _ := http.NewRequest("PUT", url, &body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	resp, err := c.do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(b), 200))
+	}
+	return nil
+}
+
+// ── Anthropic enrichment ──────────────────────────────────────────────────────
+
+func callAnthropic(prompt, apiKey, model string) ([]string, error) {
+	type message struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	payload := map[string]any{
+		"model":      model,
+		"max_tokens": 512,
+		"messages":   []message{{Role: "user", Content: prompt}},
+	}
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequest("POST", "https://api.anthropic.com/v1/messages", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("x-api-key", apiKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("content-type", "application/json")
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("Anthropic %d: %s", resp.StatusCode, truncate(string(respBody), 200))
+	}
+	var result struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, err
+	}
+	for _, c := range result.Content {
+		if c.Type == "text" {
+			return parseJSONArray(c.Text), nil
+		}
+	}
+	return nil, nil
+}
+
+func parseJSONArray(s string) []string {
+	start := strings.Index(s, "[")
+	end := strings.LastIndex(s, "]")
+	if start < 0 || end <= start {
+		return nil
+	}
+	var arr []interface{}
+	if err := json.Unmarshal([]byte(s[start:end+1]), &arr); err != nil {
+		return nil
+	}
+	var out []string
+	for _, v := range arr {
+		if str, ok := v.(string); ok {
+			if str = strings.TrimSpace(str); str != "" {
+				out = append(out, str)
+			}
+		}
+	}
+	return out
+}
+
 func urlEncode(s string) string {
 	var b strings.Builder
 	for _, c := range s {
@@ -613,10 +736,18 @@ func findSkillFiles(dir string) ([]string, error) {
 	return found, err
 }
 
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 func runOnce(client *DTClient, cfg Config) int {
 	logf("Scanning %s ...", cfg.Directory)
 
 	existingNames := map[string]bool{}
+	var allSkillNames []string // used for depends_on enrichment
 	if cfg.DryRun {
 		logf("Remote: (skipped in dry-run mode)")
 	} else {
@@ -628,6 +759,7 @@ func runOnce(client *DTClient, cfg Config) int {
 		for _, d := range docs {
 			if name, ok := d["name"].(string); ok {
 				existingNames[strings.ToLower(name)] = true
+				allSkillNames = append(allSkillNames, name)
 			}
 		}
 		logf("Remote: %d skill(s) already uploaded", len(existingNames))
@@ -663,6 +795,58 @@ func runOnce(client *DTClient, cfg Config) int {
 		}
 		logf("OK    uploaded: %s → doc %s", skill.Name, id)
 		existingNames[strings.ToLower(skill.Name)] = true
+
+		// Enrich with Anthropic if a key is configured
+		if cfg.AnthropicKey != "" {
+			logf("      enriching %s ...", skill.Name)
+
+			triggerPrompt := fmt.Sprintf(
+				"Analyze this skill file and return exactly 3-5 short trigger phrases (each under 10 words) describing when a user would invoke this skill. Return ONLY a valid JSON array of strings, nothing else.\n\n%s",
+				truncate(skill.Content, 4000))
+			triggers, err := callAnthropic(triggerPrompt, cfg.AnthropicKey, cfg.AnthropicModel)
+			if err != nil {
+				logf("WARN  context_triggers enrichment failed for %s: %v", skill.Name, err)
+			} else {
+				if len(triggers) > 5 {
+					triggers = triggers[:5]
+				}
+				skill.ContextTriggers = triggers
+			}
+
+			if len(allSkillNames) > 0 {
+				nameSlice := allSkillNames[:minInt(60, len(allSkillNames))]
+				depsPrompt := fmt.Sprintf(
+					"Analyze this skill and identify which of the following existing skills it depends on or works best with. Return ONLY a valid JSON array of skill names chosen from the provided list, nothing else. Return [] if none apply.\n\nExisting skills: %s\n\nSkill:\n%s",
+					strings.Join(nameSlice, ", "), truncate(skill.Content, 3000))
+				rawDeps, err := callAnthropic(depsPrompt, cfg.AnthropicKey, cfg.AnthropicModel)
+				if err != nil {
+					logf("WARN  depends_on enrichment failed for %s: %v", skill.Name, err)
+				} else {
+					nameSet := map[string]bool{}
+					for _, n := range allSkillNames {
+						nameSet[n] = true
+					}
+					var deps []string
+					for _, d := range rawDeps {
+						if nameSet[d] {
+							deps = append(deps, d)
+						}
+					}
+					skill.DependsOn = deps
+				}
+			}
+
+			version, err := client.getDocVersion(id)
+			if err != nil {
+				logf("WARN  could not get doc version for enrichment patch of %s: %v", skill.Name, err)
+			} else if err := client.updateSkillContent(id, version, skill); err != nil {
+				logf("WARN  enrichment patch failed for %s: %v", skill.Name, err)
+			} else {
+				logf("      enriched: %d trigger(s), %d dep(s)", len(skill.ContextTriggers), len(skill.DependsOn))
+			}
+		}
+
+		allSkillNames = append(allSkillNames, skill.Name)
 		uploaded++
 	}
 
@@ -682,13 +866,15 @@ func runOnce(client *DTClient, cfg Config) int {
 
 func main() {
 	var (
-		configPath = flag.String("config", "", "Path to skill_watcher.toml (default: auto-detected)")
-		directory  = flag.String("directory", "", "Directory to scan for SKILL.md files")
-		token      = flag.String("token", "", "Dynatrace platform token (dt0s16.XXX)")
-		source     = flag.String("source", "", `Skill source label, e.g. "Claude Code"`)
-		baseURL    = flag.String("base-url", "", "Dynatrace environment base URL")
-		interval   = flag.Int("interval", -1, "Poll interval in seconds (default: 60). 0 = run once and exit.")
-		dryRun     = flag.Bool("dry-run", false, "Report what would be uploaded; do not POST")
+		configPath     = flag.String("config", "", "Path to skill_watcher.toml (default: auto-detected)")
+		directory      = flag.String("directory", "", "Directory to scan for SKILL.md files")
+		token          = flag.String("token", "", "Dynatrace platform token (dt0s16.XXX)")
+		source         = flag.String("source", "", `Skill source label, e.g. "Claude Code"`)
+		baseURL        = flag.String("base-url", "", "Dynatrace environment base URL")
+		interval       = flag.Int("interval", -1, "Poll interval in seconds (default: 60). 0 = run once and exit.")
+		dryRun         = flag.Bool("dry-run", false, "Report what would be uploaded; do not POST")
+		anthropicKey   = flag.String("anthropic-key", "", "Anthropic API key for enriching context_triggers and depends_on")
+		anthropicModel = flag.String("anthropic-model", "", "Anthropic model for enrichment (default: claude-haiku-4-5-20251001)")
 	)
 	flag.Parse()
 
@@ -718,6 +904,12 @@ func main() {
 	if *dryRun {
 		cfg.DryRun = true
 	}
+	if *anthropicKey != "" {
+		cfg.AnthropicKey = *anthropicKey
+	}
+	if *anthropicModel != "" {
+		cfg.AnthropicModel = *anthropicModel
+	}
 
 	if cfg.Directory == "" {
 		fmt.Fprintln(os.Stderr, "ERROR: --directory is required (or set directory in skill_watcher.toml)")
@@ -733,8 +925,12 @@ func main() {
 	}
 
 	client := newDTClient(cfg.BaseURL, cfg.Token)
-	logf("skill_watcher starting — dir=%s source='%s' interval=%ds dry_run=%v",
-		cfg.Directory, cfg.Source, cfg.Interval, cfg.DryRun)
+	enrichMsg := "disabled (no anthropic_key)"
+	if cfg.AnthropicKey != "" {
+		enrichMsg = fmt.Sprintf("enabled (%s)", cfg.AnthropicModel)
+	}
+	logf("skill_watcher starting — dir=%s source='%s' interval=%ds dry_run=%v enrich=%s",
+		cfg.Directory, cfg.Source, cfg.Interval, cfg.DryRun, enrichMsg)
 
 	if cfg.Interval == 0 {
 		runOnce(client, cfg)

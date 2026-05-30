@@ -1578,24 +1578,36 @@ export const TopologyPage = () => {
     return s;
   }, [graphEdges, pmiThreshold, edgeTypeFilter]);
 
-  // Effective filtered skill IDs
-  const filterIds = useMemo(() => {
+  // Skills visible after toolbar filters (no facet filter) — drives the sidebar list
+  const toolbarFilteredSkills = useMemo(() => {
     const search = nodeSearch.toLowerCase().trim();
-    const ids = new Set<string>();
-    for (const s of skills) {
-      if (facetSkillIds && !facetSkillIds.has(s.id)) continue;
-      if (filterCategory !== "all" && s.category !== filterCategory) continue;
-      if (filterSource !== "all" && s.source !== filterSource) continue;
-      if (!showIsolated && !connectedIds.has(s.id)) continue;
+    return skills.filter((s) => {
+      if (filterCategory !== "all" && s.category !== filterCategory) return false;
+      if (filterSource !== "all" && s.source !== filterSource) return false;
+      if (!showIsolated && !connectedIds.has(s.id)) return false;
       if (search) {
         const inName = s.name.toLowerCase().includes(search);
         const inDesc = (s.description ?? "").toLowerCase().includes(search);
-        if (!inName && !inDesc) continue;
+        if (!inName && !inDesc) return false;
       }
+      return true;
+    });
+  }, [skills, filterCategory, filterSource, showIsolated, connectedIds, nodeSearch]);
+
+  // Reset facet selection when toolbar filters change so the sidebar stays consistent
+  useEffect(() => {
+    setFacetSkillIds(null);
+  }, [filterCategory, filterSource, nodeSearch, showIsolated]);
+
+  // Effective filtered skill IDs (toolbar + facet combined → drives the canvas)
+  const filterIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const s of toolbarFilteredSkills) {
+      if (facetSkillIds && !facetSkillIds.has(s.id)) continue;
       ids.add(s.id);
     }
     return ids;
-  }, [skills, facetSkillIds, filterCategory, filterSource, showIsolated, connectedIds, nodeSearch]);
+  }, [toolbarFilteredSkills, facetSkillIds]);
 
   const selectedSkill = useMemo(
     () => skills.find((s) => s.id === selectedSkillId) ?? null,
@@ -1849,7 +1861,7 @@ export const TopologyPage = () => {
         }}
       >
         <FacetsPanel
-          skills={[...skills].sort((a, b) => a.name.localeCompare(b.name))}
+          skills={[...toolbarFilteredSkills].sort((a, b) => a.name.localeCompare(b.name))}
           facetSkillIds={facetSkillIds}
           onSkillsChange={setFacetSkillIds}
           collapsed={facetsCollapsed}

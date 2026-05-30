@@ -172,24 +172,66 @@ function CardSparkline({ values, total, isNew }: { values: number[]; total: numb
 
 // ── Stat strip sparkline (uploads · 14d) ──────────────────────────────────────
 function StatUploadsSparkline({ values }: { values: number[] }) {
-  const W = 200, H = 56;
-  const path = sparkPath(values, W, H, 4);
+  const W = 200, H = 56, pad = 4;
+  const path = sparkPath(values, W, H, pad);
   const max = Math.max(...values, 1);
   const min = Math.min(...values, 0);
   const range = max - min || 1;
-  const lastY = 4 + (H - 8) * (1 - (values[values.length - 1] - min) / range);
+  const lastY = pad + (H - pad * 2) * (1 - (values[values.length - 1] - min) / range);
+
+  const [tooltip, setTooltip] = useState<{ x: number; y: number; label: string } | null>(null);
+
+  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / rect.width * W;
+    const step = (W - pad * 2) / Math.max(values.length - 1, 1);
+    const idx = Math.max(0, Math.min(values.length - 1, Math.round((relX - pad) / step)));
+    const count = values[idx];
+    const daysAgo = values.length - 1 - idx;
+    const date = new Date(Date.now() - daysAgo * 86400000);
+    const dateStr = date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    setTooltip({ x: e.clientX, y: e.clientY, label: `${dateStr} — ${count} upload${count !== 1 ? "s" : ""}` });
+  };
+
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: H, marginTop: 4 }} preserveAspectRatio="none">
-      <defs>
-        <linearGradient id="statSpark" x1="0" x2="0" y1="0" y2="1">
-          <stop offset="0%" stopColor="#BEDF2A" stopOpacity="0.4" />
-          <stop offset="100%" stopColor="#BEDF2A" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <path d={`${path} L ${W - 4} ${H} L 4 ${H} Z`} fill="url(#statSpark)" />
-      <path d={path} fill="none" stroke="#BEDF2A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx={W - 4} cy={lastY} r="3" fill="#BEDF2A" />
-    </svg>
+    <div style={{ position: "relative" }}>
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        style={{ width: "100%", height: H, marginTop: 4, cursor: "crosshair" }}
+        preserveAspectRatio="none"
+        onMouseMove={handleMouseMove}
+        onMouseLeave={() => setTooltip(null)}
+      >
+        <defs>
+          <linearGradient id="statSpark" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="#BEDF2A" stopOpacity="0.4" />
+            <stop offset="100%" stopColor="#BEDF2A" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path d={`${path} L ${W - pad} ${H} L ${pad} ${H} Z`} fill="url(#statSpark)" />
+        <path d={path} fill="none" stroke="#BEDF2A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx={W - pad} cy={lastY} r="3" fill="#BEDF2A" />
+      </svg>
+      {tooltip && (
+        <div style={{
+          position: "fixed",
+          left: tooltip.x + 14,
+          top: tooltip.y - 32,
+          background: "var(--bg-1)",
+          border: "1px solid var(--border)",
+          borderRadius: 6,
+          padding: "4px 9px",
+          fontSize: 11,
+          color: "var(--fg-2)",
+          pointerEvents: "none",
+          zIndex: 200,
+          whiteSpace: "nowrap",
+          boxShadow: "0 4px 12px rgba(0,0,0,0.45)",
+        }}>
+          {tooltip.label}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -601,6 +643,9 @@ function SkillCard({
   categoryColor,
   categories,
   platforms,
+  skillsByName,
+  selected,
+  onSelect,
   onPinToggle,
   onVisibilityToggle,
   onCategoryChange,
@@ -615,6 +660,9 @@ function SkillCard({
   categoryColor: string;
   categories: string[];
   platforms: string[];
+  skillsByName: Map<string, string>;
+  selected: boolean;
+  onSelect: (id: string, checked: boolean) => void;
   onPinToggle: (id: string, pinned: boolean) => void;
   onVisibilityToggle: (id: string, isPublic: boolean) => void;
   onCategoryChange: (id: string, category: string) => void;
@@ -640,7 +688,7 @@ function SkillCard({
 
   const cardStyle: React.CSSProperties = {
     background: "var(--bg-1)",
-    border: "1px solid var(--border)",
+    border: selected ? "1px solid rgba(20, 150, 255, 0.6)" : "1px solid var(--border)",
     borderRadius: 12,
     padding: 22,
     display: "flex",
@@ -648,6 +696,7 @@ function SkillCard({
     gap: 14,
     position: "relative",
     transition: "border-color .15s",
+    boxShadow: selected ? "0 0 0 2px rgba(20, 150, 255, 0.12)" : undefined,
   };
 
   const handleVisToggle = async () => {
@@ -661,10 +710,19 @@ function SkillCard({
   };
 
   return (
-    <div style={cardStyle} onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.borderColor = "#3a4360"; }} onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.borderColor = "var(--border)"; }}>
+    <div id={`skill-${skill.id}`} style={cardStyle} onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.borderColor = "#3a4360"; }} onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.borderColor = "var(--border)"; }}>
       <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
         {/* Row 1 — identity */}
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0, flex: 1 }}>
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={(e) => onSelect(skill.id, e.target.checked)}
+              onClick={(e) => e.stopPropagation()}
+              aria-label={`Select ${skill.name}`}
+              style={{ marginTop: 2, accentColor: "var(--dt-blue)", flexShrink: 0, cursor: "pointer", width: 14, height: 14 }}
+            />
           <div style={{ minWidth: 0 }}>
             <Link
               to={`/skills/${skill.id}`}
@@ -746,6 +804,7 @@ function SkillCard({
               )}
             </div>
           </div>
+          </div>{/* end checkbox+name wrapper */}
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <button
               onClick={() => onPinToggle(skill.id, !skill.pinned)}
@@ -849,6 +908,54 @@ function SkillCard({
             </span>
           )}
         </div>
+
+        {/* Row 2.5 — depends_on */}
+        {(skill.depends_on?.length ?? 0) > 0 && (
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 6, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--fg-mute)", flexShrink: 0, lineHeight: "20px" }}>
+              Depends
+            </span>
+            {skill.depends_on!.map((dep) => {
+              const depId = skillsByName.get(dep);
+              return depId ? (
+                <a
+                  key={dep}
+                  href={`#skill-${depId}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    document.getElementById(`skill-${depId}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+                  }}
+                  style={{
+                    fontSize: 11,
+                    padding: "2px 7px",
+                    borderRadius: 4,
+                    background: "rgba(20, 150, 255, 0.08)",
+                    color: "var(--dt-blue-soft)",
+                    border: "1px solid rgba(20, 150, 255, 0.2)",
+                    textDecoration: "none",
+                    cursor: "pointer",
+                  }}
+                >
+                  {dep}
+                </a>
+              ) : (
+                <span
+                  key={dep}
+                  style={{
+                    fontSize: 11,
+                    padding: "2px 7px",
+                    borderRadius: 4,
+                    background: "var(--bg-2)",
+                    color: "var(--fg-3)",
+                    border: "1px solid var(--border-soft)",
+                  }}
+                >
+                  {dep}
+                </span>
+              );
+            })}
+          </div>
+        )}
 
         {/* Row 3 — context triggers + summary (3-line clamp, USE FOR pulled forward) */}
         {(() => {
@@ -1126,6 +1233,9 @@ export const SkillsPage = () => {
   const [downloadAllProgress, setDownloadAllProgress] = useState<[number, number] | null>(null);
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [enriching, setEnriching] = useState(false);
+  const [enrichProgress, setEnrichProgress] = useState<[number, number] | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Mobile breakpoint — drives the header stack, stat strip, filter drawer
@@ -1337,6 +1447,56 @@ export const SkillsPage = () => {
     }
   }, [skills, pushToast]);
 
+  const handleSelect = useCallback((id: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      checked ? next.add(id) : next.delete(id);
+      return next;
+    });
+  }, []);
+
+  const handleReenrich = useCallback(async () => {
+    if (!anthropicKey) {
+      pushToast("error", "No Anthropic API key configured. Add it in Settings.");
+      return;
+    }
+    const toEnrich = skills.filter((s) => selectedIds.has(s.id));
+    if (toEnrich.length === 0) return;
+
+    setEnriching(true);
+    setEnrichProgress([0, toEnrich.length]);
+
+    const enrichConfig: EnrichConfig = {
+      apiKey: anthropicKey,
+      model: settings?.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL,
+    };
+    const allNames = skills.map((s) => s.name);
+    let done = 0;
+    let succeeded = 0;
+
+    for (const skill of toEnrich) {
+      try {
+        const existingNames = allNames.filter((n) => n !== skill.name);
+        const [triggers, deps] = await Promise.all([
+          enrichContextTriggers(skill.content, enrichConfig),
+          enrichDependsOn(skill.content, existingNames, enrichConfig),
+        ]);
+        const patched = await patchSkill({ ...skill, context_triggers: triggers, depends_on: deps });
+        setSkills((prev) => prev.map((s) => s.id === skill.id ? patched : s));
+        succeeded++;
+      } catch (e) {
+        log(`re-enrichment failed for ${skill.name}: ${String(e)}`);
+      }
+      done++;
+      setEnrichProgress([done, toEnrich.length]);
+    }
+
+    setEnriching(false);
+    setEnrichProgress(null);
+    setSelectedIds(new Set());
+    pushToast("success", `Re-enriched ${succeeded} skill${succeeded !== 1 ? "s" : ""}.`);
+  }, [anthropicKey, skills, selectedIds, settings, pushToast, log]);
+
   const handleDownloadAll = async () => {
     setShowDownloadAllConfirm(false);
     setDownloadingAll(true);
@@ -1404,6 +1564,12 @@ export const SkillsPage = () => {
     return Array.from(d).sort();
   }, [skills]);
 
+  const skillsByName = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const s of skills) m.set(s.name, s.id);
+    return m;
+  }, [skills]);
+
   const maxTokenWeightInSkills = useMemo(() => {
     return Math.max(2000, ...skills.map((s) => s.token_weight ?? computeTokenWeight(s.content)));
   }, [skills]);
@@ -1447,6 +1613,14 @@ export const SkillsPage = () => {
     });
     return filtered.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
   }, [skills, filterSources, filterCategory, filterPlatform, maxTokenWeightFilter, filterToolTarget, filterDependency, filterTimeRange, filterStaleOnly, filterFavoritesOnly, filterVisibility, search]);
+
+  const handleSelectAll = useCallback(() => {
+    setSelectedIds((prev) =>
+      prev.size === filteredSkills.length
+        ? new Set()
+        : new Set(filteredSkills.map((s) => s.id))
+    );
+  }, [filteredSkills]);
 
   // Active filter count — drives mobile "Filters (N)" badge
   const activeFilterCount =
@@ -1613,6 +1787,7 @@ export const SkillsPage = () => {
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
     <div style={{ background: "var(--bg)", color: "var(--fg)", minHeight: "100%" }}>
+      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
       {/* Page header */}
       <div
         style={{
@@ -1769,6 +1944,18 @@ export const SkillsPage = () => {
           flexWrap: "wrap",
         }}
       >
+        <label
+          title={selectedIds.size === filteredSkills.length && filteredSkills.length > 0 ? "Deselect all" : "Select all visible"}
+          style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", flexShrink: 0 }}
+        >
+          <input
+            type="checkbox"
+            checked={filteredSkills.length > 0 && selectedIds.size === filteredSkills.length}
+            ref={(el) => { if (el) el.indeterminate = selectedIds.size > 0 && selectedIds.size < filteredSkills.length; }}
+            onChange={handleSelectAll}
+            style={{ accentColor: "var(--dt-blue)", width: 14, height: 14, cursor: "pointer" }}
+          />
+        </label>
         <div style={{ display: "flex", alignItems: "center", gap: 8, background: "var(--bg-1)", border: "1px solid var(--border)", borderRadius: 8, padding: "8px 12px", flex: isMobile ? "1 1 auto" : "0 0 280px", color: "var(--fg-3)", minWidth: 0 }}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.3-4.3" /></svg>
           <input
@@ -1866,6 +2053,9 @@ export const SkillsPage = () => {
               categoryColor={categoryColorMap.get(skill.category ?? "Uncategorized") ?? "var(--fg-mute)"}
               categories={allCategoryNames}
               platforms={allPlatforms}
+              skillsByName={skillsByName}
+              selected={selectedIds.has(skill.id)}
+              onSelect={handleSelect}
               onPinToggle={handlePinToggle}
               onVisibilityToggle={handleVisibilityToggle}
               onCategoryChange={handleCategoryChange}
@@ -1877,6 +2067,83 @@ export const SkillsPage = () => {
           ))
         )}
       </div>
+
+      {/* Bulk action bar — appears when skills are selected */}
+      {selectedIds.size > 0 && (
+        <div
+          style={{
+            position: "fixed",
+            bottom: isMobile ? `calc(16px + env(safe-area-inset-bottom))` : 28,
+            left: "50%",
+            transform: "translateX(-50%)",
+            background: "var(--bg-1)",
+            border: "1px solid var(--border)",
+            borderRadius: 12,
+            padding: "12px 20px",
+            display: "flex",
+            alignItems: "center",
+            gap: 16,
+            zIndex: 300,
+            boxShadow: "0 8px 32px rgba(0,0,0,0.55)",
+            whiteSpace: "nowrap",
+          }}
+        >
+          <span style={{ fontSize: 13, color: "var(--fg-2)", fontWeight: 500 }}>
+            {enrichProgress
+              ? `Enriching ${enrichProgress[0]} / ${enrichProgress[1]}…`
+              : `${selectedIds.size} skill${selectedIds.size !== 1 ? "s" : ""} selected`}
+          </span>
+          {!enriching && (
+            <button
+              onClick={() => setSelectedIds(new Set())}
+              style={{
+                background: "transparent",
+                border: "1px solid var(--border)",
+                borderRadius: 6,
+                padding: "6px 12px",
+                fontSize: 12,
+                color: "var(--fg-3)",
+                cursor: "pointer",
+              }}
+            >
+              Clear
+            </button>
+          )}
+          <button
+            onClick={handleReenrich}
+            disabled={enriching}
+            title={!anthropicKey ? "No Anthropic API key — add it in Settings" : undefined}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 8,
+              background: anthropicKey ? "var(--dt-purple)" : "var(--bg-2)",
+              border: "none",
+              borderRadius: 6,
+              padding: "7px 16px",
+              fontSize: 12,
+              fontWeight: 600,
+              color: anthropicKey ? "#fff" : "var(--fg-mute)",
+              cursor: enriching || !anthropicKey ? "not-allowed" : "pointer",
+              opacity: enriching ? 0.7 : 1,
+            }}
+          >
+            {enriching ? (
+              <>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: "spin 1s linear infinite" }}>
+                  <path d="M21 12a9 9 0 1 1-9-9" strokeLinecap="round" />
+                </svg>
+                Enriching…
+              </>
+            ) : (
+              <>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 17l-6.2 4.3 2.4-7.4L2 9.4h7.6z" /></svg>
+                Re-enrich with AI
+              </>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* Hidden file input (driven by upload modal) */}
       <input

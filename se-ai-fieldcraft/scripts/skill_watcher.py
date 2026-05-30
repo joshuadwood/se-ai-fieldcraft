@@ -272,6 +272,61 @@ class DTDocumentClient:
         resp.raise_for_status()
         return resp.json()
 
+    def get_doc_version(self, doc_id: str) -> str:
+        """Return the current optimistic locking version of a document."""
+        resp = self.session.get(
+            f"{self.base_url}/platform/document/v1/documents/{doc_id}",
+            timeout=30,
+        )
+        resp.raise_for_status()
+        return resp.json().get("version", "")
+
+    def update_skill_content(self, doc_id: str, version: str, skill: dict) -> None:
+        """PUT updated skill content back, applying enrichment fields."""
+        content_bytes = json.dumps(skill, ensure_ascii=False).encode("utf-8")
+        resp = self.session.put(
+            f"{self.base_url}/platform/document/v1/documents/{doc_id}/content",
+            params={"optimistic-locking-version": version},
+            files={"content": ("skill.json", content_bytes, "application/json")},
+            timeout=30,
+        )
+        resp.raise_for_status()
+
+
+# ── Anthropic enrichment ──────────────────────────────────────────────────────
+
+def _parse_json_array(text: str) -> list[str]:
+    start, end = text.find("["), text.rfind("]")
+    if start < 0 or end <= start:
+        return []
+    try:
+        arr = json.loads(text[start:end + 1])
+        return [str(v).strip() for v in arr if isinstance(v, str) and str(v).strip()]
+    except json.JSONDecodeError:
+        return []
+
+
+def call_anthropic(prompt: str, api_key: str, model: str) -> list[str]:
+    resp = requests.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        },
+        json={
+            "model": model,
+            "max_tokens": 512,
+            "messages": [{"role": "user", "content": prompt}],
+        },
+        timeout=30,
+    )
+    resp.raise_for_status()
+    for block in resp.json().get("content", []):
+        if block.get("type") == "text":
+            return _parse_json_array(block["text"])
+    return []
+
 
 # ── Watcher loop ──────────────────────────────────────────────────────────────
 
@@ -290,11 +345,18 @@ def log(msg: str) -> None:
     print(f"[{ts}] {msg}", flush=True)
 
 
-def run_once(client: DTDocumentClient, directory: str, source: str, dry_run: bool) -> int:
+def run_once(
+    client: DTDocumentClient,
+    directory: str,
+    source: str,
+    dry_run: bool,
+    anthropic_key: str = "",
+    anthropic_model: str = "claude-haiku-4-5-20251001",
+) -> int:
     """Single scan-and-upload cycle. Returns count of uploaded skills."""
     log(f"Scanning {directory} ...")
 
-    # In dry-run mode skip the network call — treat all local files as new
+    all_skill_names: list[str] = []  # for depends_on enrichment
     if dry_run:
         existing_names: set[str] = set()
         log("Remote: (skipped in dry-run mode)")
@@ -305,6 +367,7 @@ def run_once(client: DTDocumentClient, directory: str, source: str, dry_run: boo
             log(f"ERROR listing skills: {e}")
             return 0
         existing_names = {doc.get("name", "").lower() for doc in existing}
+        all_skill_names = [doc["name"] for doc in existing if doc.get("name")]
         log(f"Remote: {len(existing_names)} skill(s) already uploaded")
 
     skill_files = find_skill_files(directory)
@@ -332,9 +395,54 @@ def run_once(client: DTDocumentClient, directory: str, source: str, dry_run: boo
             doc_id = result.get("id", "?")
             log(f"OK    uploaded: {skill['name']} → doc {doc_id}")
             existing_names.add(skill["name"].lower())
-            uploaded += 1
         except requests.HTTPError as e:
             log(f"ERROR uploading {skill['name']}: {e} — {e.response.text[:200]}")
+            continue
+
+        # Enrich if an Anthropic key is configured
+        if anthropic_key and doc_id != "?":
+            log(f"      enriching {skill['name']} ...")
+            skill_with_source = {**skill, "source": source}
+
+            try:
+                trigger_prompt = (
+                    "Analyze this skill file and return exactly 3-5 short trigger phrases "
+                    "(each under 10 words) describing when a user would invoke this skill. "
+                    "Return ONLY a valid JSON array of strings, nothing else.\n\n"
+                    + skill["content"][:4000]
+                )
+                triggers = call_anthropic(trigger_prompt, anthropic_key, anthropic_model)[:5]
+                skill_with_source["context_triggers"] = triggers
+            except Exception as e:
+                log(f"WARN  context_triggers enrichment failed for {skill['name']}: {e}")
+                skill_with_source["context_triggers"] = []
+
+            deps: list[str] = []
+            if all_skill_names:
+                try:
+                    name_list = ", ".join(all_skill_names[:60])
+                    deps_prompt = (
+                        "Analyze this skill and identify which of the following existing skills "
+                        "it depends on or works best with. Return ONLY a valid JSON array of skill "
+                        "names chosen from the provided list, nothing else. Return [] if none apply.\n\n"
+                        f"Existing skills: {name_list}\n\nSkill:\n{skill['content'][:3000]}"
+                    )
+                    raw_deps = call_anthropic(deps_prompt, anthropic_key, anthropic_model)
+                    name_set = set(all_skill_names)
+                    deps = [d for d in raw_deps if d in name_set]
+                except Exception as e:
+                    log(f"WARN  depends_on enrichment failed for {skill['name']}: {e}")
+            skill_with_source["depends_on"] = deps
+
+            try:
+                version = client.get_doc_version(doc_id)
+                client.update_skill_content(doc_id, version, skill_with_source)
+                log(f"      enriched: {len(skill_with_source['context_triggers'])} trigger(s), {len(deps)} dep(s)")
+            except Exception as e:
+                log(f"WARN  enrichment patch failed for {skill['name']}: {e}")
+
+        all_skill_names.append(skill["name"])
+        uploaded += 1
 
     if uploaded == 0:
         log("No new skills to upload.")
@@ -351,6 +459,8 @@ DEFAULTS = {
     "base_url": "https://qof78400.apps.dynatrace.com",
     "interval": 60,
     "dry_run": False,
+    "anthropic_key": "",
+    "anthropic_model": "claude-haiku-4-5-20251001",
 }
 
 CONFIG_SEARCH_PATHS = [
@@ -396,6 +506,8 @@ def main() -> None:
     parser.add_argument("--base-url", default=cfg.get("base_url", DEFAULTS["base_url"]), help="Dynatrace environment base URL")
     parser.add_argument("--interval", "-i", type=int, default=cfg.get("interval", DEFAULTS["interval"]), help="Poll interval in seconds (default: 60). 0 = run once and exit.")
     parser.add_argument("--dry-run", action="store_true", default=cfg.get("dry_run", DEFAULTS["dry_run"]), help="Report what would be uploaded; do not POST")
+    parser.add_argument("--anthropic-key", default=cfg.get("anthropic_key", DEFAULTS["anthropic_key"]), help="Anthropic API key for enriching context_triggers and depends_on")
+    parser.add_argument("--anthropic-model", default=cfg.get("anthropic_model", DEFAULTS["anthropic_model"]), help="Anthropic model for enrichment (default: claude-haiku-4-5-20251001)")
     args = parser.parse_args()
 
     if not args.directory:
@@ -410,14 +522,15 @@ def main() -> None:
 
     client = DTDocumentClient(base_url=args.base_url, token=args.token)
 
-    log(f"skill_watcher starting — dir={directory} source='{args.source}' interval={args.interval}s dry_run={args.dry_run}")
+    enrich_msg = f"enabled ({args.anthropic_model})" if args.anthropic_key else "disabled (no anthropic_key)"
+    log(f"skill_watcher starting — dir={directory} source='{args.source}' interval={args.interval}s dry_run={args.dry_run} enrich={enrich_msg}")
 
     if args.interval == 0:
-        run_once(client, directory, args.source, args.dry_run)
+        run_once(client, directory, args.source, args.dry_run, args.anthropic_key, args.anthropic_model)
         return
 
     while True:
-        run_once(client, directory, args.source, args.dry_run)
+        run_once(client, directory, args.source, args.dry_run, args.anthropic_key, args.anthropic_model)
         log(f"Sleeping {args.interval}s ...")
         time.sleep(args.interval)
 

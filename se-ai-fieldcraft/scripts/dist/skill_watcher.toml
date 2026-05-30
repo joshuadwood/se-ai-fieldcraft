@@ -24,3 +24,12 @@ interval = 60
 
 # Set to true to report what would be uploaded without actually POSTing.
 dry_run = false
+
+# Anthropic API key for automatic enrichment after upload.
+# When set, each newly uploaded skill is enriched with context_triggers and
+# depends_on fields using the Anthropic API. Leave blank to skip enrichment.
+# anthropic_key = "sk-ant-YOUR_KEY_HERE"
+
+# Anthropic model to use for enrichment.
+# Haiku is fast and cheap; Sonnet is higher quality.
+# anthropic_model = "claude-haiku-4-5-20251001"
