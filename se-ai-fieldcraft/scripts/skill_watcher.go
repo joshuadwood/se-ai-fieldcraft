@@ -31,6 +31,8 @@ import (
 	"time"
 )
 
+const buildVersion = "2026-05-30-staleness"
+
 // ── Config ────────────────────────────────────────────────────────────────────
 
 type Config struct {
@@ -1107,8 +1109,8 @@ func main() {
 	if cfg.AnthropicKey != "" {
 		enrichMsg = fmt.Sprintf("enabled (%s)", cfg.AnthropicModel)
 	}
-	logf("skill_watcher starting — dir=%s source='%s' interval=%ds dry_run=%v enrich=%s",
-		cfg.Directory, cfg.Source, cfg.Interval, cfg.DryRun, enrichMsg)
+	logf("skill_watcher build=%s starting — dir=%s source='%s' interval=%ds dry_run=%v enrich=%s",
+		buildVersion, cfg.Directory, cfg.Source, cfg.Interval, cfg.DryRun, enrichMsg)
 
 	if cfg.Interval == 0 {
 		runOnce(client, cfg)
