@@ -468,18 +468,22 @@ def run_once(
                 continue
 
             remote_ts = remote_content.get("versionedAt") or remote_content.get("uploadedAt", "")
+            from datetime import datetime, timezone
             try:
-                from datetime import datetime, timezone
                 remote_dt = datetime.fromisoformat(remote_ts.replace("Z", "+00:00")) if remote_ts else datetime.min.replace(tzinfo=timezone.utc)
                 remote_mtime = remote_dt.timestamp()
             except Exception:
                 remote_mtime = 0.0
 
+            local_dt = datetime.fromtimestamp(file_mtime, tz=timezone.utc)
+            remote_dt_fmt = datetime.fromtimestamp(remote_mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ") if remote_mtime else "unknown"
+            log(f"CHECK {skill['name']} — local {local_dt.strftime('%Y-%m-%d %H:%M:%SZ')} | remote {remote_dt_fmt} ({remote_ts})")
+
             if file_mtime <= remote_mtime:
                 log(f"UP-TO-DATE {skill['name']}")
                 continue
 
-            log(f"STALE {skill['name']} (local newer) — updating")
+            log(f"STALE {skill['name']} — updating")
 
             # Bump version
             new_version, new_versioned_at = _bump_version(

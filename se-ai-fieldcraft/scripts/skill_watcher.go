@@ -676,6 +676,17 @@ func (c *DTClient) updateSkillContentRaw(id, version string, content map[string]
 	return nil
 }
 
+// parseRemoteTime handles both RFC3339 (no fractional seconds) and RFC3339Nano
+// (with fractional seconds, as produced by JS's new Date().toISOString()).
+func parseRemoteTime(ts string) time.Time {
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, ts); err == nil {
+			return t
+		}
+	}
+	return time.Time{} // zero value → treat as epoch so any real file is newer
+}
+
 func bumpSkillVersion(current, versionedAt string) (string, string) {
 	now := time.Now().UTC()
 	newVersionedAt := now.Format(time.RFC3339)
@@ -881,12 +892,16 @@ func runOnce(client *DTClient, cfg Config) int {
 		for _, d := range docs {
 			name, _ := d["name"].(string)
 			id, _ := d["id"].(string)
-			if name != "" && id != "" {
-				existingByName[strings.ToLower(name)] = id
+			if name != "" {
+				if id != "" {
+					existingByName[strings.ToLower(name)] = id
+				} else {
+					logf("WARN  doc '%s' has no id in list response — will treat as new", name)
+				}
 				allSkillNames = append(allSkillNames, name)
 			}
 		}
-		logf("Remote: %d skill(s) already uploaded", len(existingByName))
+		logf("Remote: %d skill(s) listed, %d with IDs for staleness check", len(docs), len(existingByName))
 	}
 
 	files, err := findSkillFiles(cfg.Directory)
@@ -929,13 +944,17 @@ func runOnce(client *DTClient, cfg Config) int {
 			if remoteTs == "" {
 				remoteTs, _ = remoteContent["uploadedAt"].(string)
 			}
-			remoteTime, _ := time.Parse(time.RFC3339, remoteTs)
+			remoteTime := parseRemoteTime(remoteTs)
+			logf("CHECK %s — local %s | remote %s (%s)",
+				skill.Name,
+				fileModTime.UTC().Format("2006-01-02 15:04:05Z"),
+				remoteTime.UTC().Format("2006-01-02 15:04:05Z"),
+				remoteTs)
 			if !fileModTime.After(remoteTime) {
 				logf("UP-TO-DATE %s", skill.Name)
 				continue
 			}
-			logf("STALE %s (local %s > remote %s) — updating",
-				skill.Name, fileModTime.Format("2006-01-02 15:04"), remoteTime.Format("2006-01-02 15:04"))
+			logf("STALE %s — updating", skill.Name)
 
 			// Bump version and build updated document
 			curVersion, _ := remoteContent["version"].(string)
