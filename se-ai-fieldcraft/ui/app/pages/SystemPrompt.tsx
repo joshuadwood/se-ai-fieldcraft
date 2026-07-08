@@ -26,6 +26,7 @@ import {
 } from "../../lib/anthropicEnrich";
 import { extractSkillIdsFromSections } from "../../lib/graphCompute";
 import { STARTER_SECTIONS } from "../../lib/starterPrompt";
+import { onCommand } from "../../lib/commandBus";
 
 // ── Constants / helpers ───────────────────────────────────────────────────────
 const SS_KEY = "se-ai-fieldcraft:system-prompt";
@@ -615,6 +616,14 @@ function OutlineRail({
           >
             <div
               onClick={() => onJump(s.id)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onJump(s.id);
+                }
+              }}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -1133,6 +1142,9 @@ export const SystemPromptPage = () => {
     }
   }, [sections, promptName, history, skillsTable, persistFlagged]);
 
+  // Command palette action targeting this page
+  useEffect(() => onCommand("save-prompt", () => { void saveToHistory(); }), [saveToHistory]);
+
   const loadFromHistory = useCallback((entry: PromptEntry) => {
     setSections(entry.sections.map((s) => ({ ...s, id: uid() })));
     setCollapsedMap({});
@@ -1417,7 +1429,12 @@ export const SystemPromptPage = () => {
           >
             <span>{sections.length} sections</span>
             <span style={{ color: "var(--fg-mute)" }}>·</span>
-            <span>{totalTokens.toLocaleString()} tokens</span>
+            <span
+              style={{ color: totalTokens >= 10000 ? "var(--danger)" : totalTokens >= 6000 ? "var(--warn)" : undefined }}
+              title={totalTokens >= 6000 ? "Large system prompts cost more context budget per turn" : undefined}
+            >
+              {totalTokens.toLocaleString()} tokens
+            </span>
             <span style={{ color: "var(--fg-mute)" }}>·</span>
             <span>{referencedSkillsCount} skills referenced</span>
             <span style={{ color: "var(--fg-mute)" }}>·</span>
@@ -1664,6 +1681,31 @@ export const SystemPromptPage = () => {
               </button>
             </div>
           </div>
+
+          {sections.length === 1 && !sections[0].content.trim() && history.length === 0 && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 16,
+                padding: "16px 18px",
+                borderRadius: 10,
+                border: "1px solid var(--border)",
+                background: "rgba(111, 45, 168, 0.08)",
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 600, color: "var(--fg)" }}>Starting from scratch?</div>
+                <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: 2 }}>
+                  Load a starter template with common sections — goal, guardrails, tasks, and more.
+                </div>
+              </div>
+              <button type="button" onClick={loadStarter} style={btnPrimary}>
+                {IcUp} Load starter
+              </button>
+            </div>
+          )}
 
           {sections.map((section, index) => (
             <SectionCard

@@ -1243,7 +1243,7 @@ function TopologyCanvas({
       </div>
 
       {/* Minimap (bottom-left) */}
-      {cyRef.current && (
+      {cyRef.current && visibleSkillIds.size + visibleRefIds.size > 0 && (
         <div
           style={{
             position: "absolute",
@@ -1269,7 +1269,7 @@ function TopologyCanvas({
               marginBottom: 2,
             }}
           >
-            Overview
+            Minimap
           </div>
           <Minimap cy={cyRef.current} skillById={skillById} />
         </div>

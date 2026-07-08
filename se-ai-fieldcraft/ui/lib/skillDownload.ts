@@ -2,7 +2,7 @@ import JSZip from "jszip";
 import { type Skill, recordDownload, recordDownloads } from "./storage";
 import { computeTokenWeight } from "./skillParser";
 
-function buildReadme(skill: Skill): string {
+export function buildReadme(skill: Skill): string {
   const tw = skill.token_weight ?? computeTokenWeight(skill.content);
   const lines: string[] = [
     `# ${skill.name}`,

@@ -8,7 +8,7 @@ type EnrichPayload = {
   model: string;
 };
 
-function buildPrompt(p: EnrichPayload): string {
+export function buildPrompt(p: EnrichPayload): string {
   if (p.type === "context_triggers") {
     return `Analyze this skill file and return exactly 3-5 short trigger phrases (each under 10 words) describing when a user would invoke this skill. Return ONLY a valid JSON array of strings, nothing else.\n\n${p.content.slice(0, 4000)}`;
   }
@@ -16,7 +16,7 @@ function buildPrompt(p: EnrichPayload): string {
   return `Analyze this skill and identify which of the following existing skills it depends on or works best with. Return ONLY a valid JSON array of skill names chosen from the provided list, nothing else. Return [] if none apply.\n\nExisting skills: ${nameList}\n\nSkill:\n${p.content.slice(0, 3000)}`;
 }
 
-function parseJsonArray(text: string): string[] {
+export function parseJsonArray(text: string): string[] {
   const match = text.match(/\[[\s\S]*?\]/);
   if (!match) return [];
   try {

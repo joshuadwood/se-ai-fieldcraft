@@ -1,25 +1,64 @@
 # SE AI Fieldcraft
 
-A Dynatrace Strato app for cataloging Claude AI skills and building `CLAUDE.md` system prompts. Deployed to and powered by the Dynatrace platform using the Document API for persistence.
+A Dynatrace **Strato** app for building a library of AI **skills** and **system prompts**. It catalogs Claude `SKILL.md` files, enriches them with AI‑computed context triggers and dependencies, visualizes how they relate to one another as a topology graph, and composes downloadable `CLAUDE.md` system prompts from reusable sections. All data is persisted on the Dynatrace platform via the Document API.
 
-**Current version:** v0.17.6
+**Current version:** `v0.27.12`
+**App ID:** `my.se.ai.fieldcraft` · **Environment:** `https://qof78400.apps.dynatrace.com/`
+
+> ⚠️ **Disclaimer:** field developed, not supported by Dynatrace. Use at your own risk.
+
+---
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Screenshots](#screenshots)
+- [Features](#features)
+- [Quick Start](#quick-start)
+- [Architecture](#architecture)
+- [Storage Schema](#storage-schema)
+- [Skill Data Model](#skill-data-model)
+- [AI Enrichment & Recommendations](#ai-enrichment--recommendations)
+- [Topology Graph](#topology-graph)
+- [skill_watcher — local sync tool](#skill_watcher--local-sync-tool)
+- [API Reference](#api-reference)
+- [Project Structure](#project-structure)
+- [Theming](#theming)
+- [Available Scripts](#available-scripts)
+- [Versioning](#versioning)
+
+---
+
+## Overview
+
+SE AI Fieldcraft turns a scattered collection of Claude skills into a managed, searchable, versioned library, and makes it easy to author the `CLAUDE.md` system prompts that put those skills to work. It runs entirely on Dynatrace AppEngine — the UI is TypeScript/React on the Strato design system, persistence is the Document API, and all outbound AI calls run server‑side in App Functions so no API key ever touches the browser.
+
+Five areas, each a top‑nav tab:
+
+| Tab | What it's for |
+|---|---|
+| **Skills** | Upload, browse, filter, enrich, version, and download the skill catalog |
+| **System Prompt** | Compose `CLAUDE.md` from reorderable sections; reference skills inline; save history |
+| **Topology** | Interactive graph of how skills co‑occur, depend on, and reference each other |
+| **Settings** | Sources, categories, platforms, API credentials, visibility, and graph tuning |
+| **About** | App metadata (version, author, description) |
 
 ---
 
 ## Screenshots
 
 ### Skills Catalog
-Browse, filter, enrich, version, and download your Claude skill library. KPI tiles show total skills, sources, downloads over time, and a category breakdown.
+Browse, filter, enrich, version, and download your Claude skill library. A stats strip shows total skills, a 14‑day upload sparkline, and category distribution; each card carries a 14‑day download sparkline.
 
 ![Skills Catalog](docs/screenshots/skills-catalog.jpg)
 
 ### System Prompt Builder
-Compose structured `CLAUDE.md` files from reorderable sections. Reference your skill library with context triggers inline, save to history, and download as markdown.
+Compose structured `CLAUDE.md` files from reorderable sections with a markdown toolbar. Reference your skill library inline, get AI skill recommendations from the Tasks section, save to history, and download as markdown.
 
 ![System Prompt Builder](docs/screenshots/system-prompt.jpg)
 
 ### Settings
-Configure source categories, section templates, DT Platform API token, and Anthropic API credentials.
+Configure sources, categories, platforms, DT platform & Anthropic credentials, document visibility, the API reference, `skill_watcher` binaries, and topology graph parameters.
 
 ![Settings](docs/screenshots/settings.jpg)
 
@@ -28,63 +67,77 @@ Configure source categories, section templates, DT Platform API token, and Anthr
 ## Features
 
 ### Skills Catalog
-- Upload skill folders containing `SKILL.md` files (single or recursive)
-- Auto-parses skill name, description, tags, tools, model, and line count
-- **Anthropic enrichment**: AI-computed `context_triggers` and `depends_on` using a server-side DT App Function (bypasses browser CSP)
-- **Versioning**: same-day edits → minor bump (1.0→1.1); different-day edits → major bump (1.0→2.0)
-- **Version history modal**: click any version badge to view full field-level diff history
-- **References**: imports and displays files from a skill's `references/` subdirectory
-- **Download**: per-skill ZIP (SKILL.md + README.md + references/) or bulk Download All
-- **Download tracking**: per-skill download sparklines (14-day) and a total downloads KPI tile
-- Filter by source, category, time range, tool targets, dependencies, and token weight
-- Category inline editing on each card
+- **Upload** a skill folder of `SKILL.md` files (single or recursive directory scan) with a chosen **source** label applied to the whole batch.
+- **Auto‑parsing** of frontmatter and body: name, description, category, tags, tools, model, summary, line count, approximate token weight, and regex‑scanned tool targets (Claude Code, Copilot, Cursor, MCP, …).
+- **AI enrichment** — server‑side Anthropic calls compute `context_triggers` (3–5 "use when" phrases) and `depends_on` (related skills from your catalog). Enrich one skill or bulk‑enrich a selection.
+- **Versioning** — same‑day edits bump the minor version (`1.0 → 1.1`); a later‑day edit bumps major (`1.1 → 2.0`). Every change appends a snapshot to `versionHistory[]`.
+- **Version history modal** — click a version badge for a field‑level diff across snapshots.
+- **References** — files from a skill's `references/` subdirectory are imported and shown.
+- **Download** — per‑skill ZIP (`SKILL.md` + generated `README.md` + `references/`) or **Download All** as a dated catalog ZIP, with a progress bar.
+- **Download tracking** — per‑skill 14‑day download sparklines and a total‑downloads stat.
+- **Filtering** — by source, category, platform, tool target, dependency, time range, token weight (slider), staleness, and favorites; plus full‑text search.
+- **Per‑card actions** — pin/favorite, toggle visibility (Private ↔ Shared with tenant), inline category edit, view, delete, and clickable `depends_on` links that scroll to the target card.
+- **Grid / list** view toggle, responsive down to a mobile filter drawer.
 
 ### System Prompt Builder
-- Drag-and-drop reorderable sections with markdown toolbar
-- Section templates: persist and auto-fill section content from Settings
-- Load from history (up to 50 entries), save to history
-- **Skills reference table**: browse all skills with context triggers for quick reference; add skills to the Tasks section with one click
-- Download as `CLAUDE.md`
-- Preview pane: rendered or raw markdown
+- **Reorderable section cards** with drag handles and drop indicators, plus a numbered **outline rail** with scrollspy.
+- **Markdown toolbar** per section: bold, italic, inline code, code block, H1/H2/H3, bullet lists.
+- **Section templates** — persist a section's content by name so it auto‑fills on future prompts.
+- **Skill references** — a picker (filter by source/category, multi‑select) inserts skills as markdown with their path, context triggers, references, and dependencies expanded.
+- **AI recommendations** — "Make recommendation" analyzes your **Tasks** section and suggests the top skills with a reason; optional auto‑recommend fires as you type (when enabled and an Anthropic key is set).
+- **History** — save prompts to a rolling history (up to 50), load or delete any entry, versioned `v1, v2, …`.
+- **Autosave** — debounced writes to a `prompt-draft` document, with a session‑storage fallback and a live "autosaved · <time>" status.
+- **Download** the assembled prompt as `CLAUDE.md`; toggle a rendered/raw **preview**; toggle visibility (Private ↔ Shared).
+
+### Topology Graph
+- Interactive **Cytoscape + fCoSE** force‑directed graph of the skill library.
+- Three edge types, color‑coded: **co‑occurs** (behavioral, blue), **depends** (declared, purple), **references** (green), with animated "marching ant" dashes (respecting `prefers-reduced-motion`).
+- **Focus mode** isolates a node and its neighbors; **facets** panel filters the skill set; an **inspector** panel shows per‑skill metadata (tokens, avg PMI, edge counts, persistence rate) and top edges.
+- **Toolbar** — PMI threshold slider, edge‑type toggles, category/source filters, node search, show‑isolated toggle.
+- **Seed Prompt** — jump straight to the System Prompt builder pre‑loaded with a skill.
+- Zoom / fit controls, a minimap, and node positions persisted to `localStorage`.
 
 ### Settings
-- Manage source names and default source
-- Custom categories (used in skill card dropdowns)
-- Per-source filesystem paths (used in System Prompt skill references)
-- Section content templates
-- DT Platform API token for cross-environment prompt fetch
-- Anthropic API credentials (stored in a separate DT Document for isolation)
-- Anthropic model selector (defaults to `claude-opus-4-7`)
+Organized into a left rail with a sticky save bar (unsaved‑change tracking per section):
+
+- **App info** — read‑only app ID, version, environment.
+- **API access** — DT platform API token (masked, show/copy).
+- **Anthropic** — API key (stored in an isolated document), model selector, and the auto‑recommend toggle.
+- **skill_watcher** — download the Linux/Windows binaries and config template for the local sync tool.
+- **API reference** — per‑endpoint docs with curl/TypeScript/Python snippets, the skill JSON schema, and an **OpenAPI spec** download.
+- **Source categories** — manage sources, per‑source filesystem paths, and see skill counts; built‑in sources are protected.
+- **Skill categories** / **Skill platforms** — manage the taxonomies used in cards and filters.
+- **Document visibility** — set the default for new uploads and bulk make‑all‑public / make‑all‑private.
+- **Upload defaults** — default source pre‑selected in the upload dialog.
+- **Topology** — PMI threshold, traversal depth, auto‑recompute cadence, and show‑isolated‑nodes.
 
 ---
 
 ## Quick Start
 
 ### Prerequisites
-- Node.js ≥ 16
-- A Dynatrace tenant with App Platform enabled
-- `dt-app` CLI (included as dev dependency)
+- **Node.js ≥ 16.13**
+- A Dynatrace tenant with **App Platform** enabled
+- The `dt-app` CLI (included as a dev dependency)
+- *(Optional, for AI enrichment/recommendations)* an **Anthropic API key**
 
-### Development
-
+### Install & run locally
 ```bash
 npm install
-npm run start
+npm run start        # dev server with hot reload
 ```
 
 ### Deploy
-
 ```bash
 DT_APP_PLATFORM_TOKEN=<your-token> npm run deploy
 ```
-
-The token needs `document:documents:read`, `document:documents:write`, and `document:documents:delete` scopes.
+The token needs the scopes `document:documents:read`, `document:documents:write`, and `document:documents:delete`.
 
 ### Configure after deploy
-
-1. Open the app at `https://<tenant>.apps.dynatrace.com/ui/apps/my.se.ai.fieldcraft`
-2. Go to **Settings** → add your Anthropic API key to enable AI enrichment
-3. Upload a skill folder on the **Skills** tab to get started
+1. Open the app: `https://<tenant>.apps.dynatrace.com/ui/apps/my.se.ai.fieldcraft`
+2. Go to **Settings → Anthropic** and add your API key to enable enrichment and recommendations.
+3. On **Skills**, upload a folder of `SKILL.md` files to populate the catalog.
+4. *(Optional)* Grab the **skill_watcher** binary from Settings to keep a local skill directory in sync automatically.
 
 ---
 
@@ -92,22 +145,169 @@ The token needs `document:documents:read`, `document:documents:write`, and `docu
 
 | Layer | Technology |
 |---|---|
-| UI framework | Dynatrace Strato (`@dynatrace/strato-components`) |
-| State | React hooks |
-| Routing | React Router v6 |
-| Persistence | Dynatrace Document API (one doc per skill, singleton blobs for settings/prompts/downloads) |
-| AI enrichment | Anthropic API via DT App Function (`api/enrich-skill.function.ts`) — server-side, no CSP restriction |
-| ZIP generation | JSZip (client-side) |
+| UI framework | Dynatrace **Strato** (`@dynatrace/strato-components` / `-preview`) |
+| App runtime | Dynatrace **AppEngine** via the `dt-app` App Toolkit |
+| State / routing | React 18 hooks · React Router v6 |
+| Persistence | Dynatrace **Document API** (`@dynatrace-sdk/client-document`) |
+| AI calls | **App Functions** (`api/*.function.ts`) — server‑side, so the Anthropic key never reaches the browser and CSP restrictions don't apply |
+| Graph | **Cytoscape.js** + **fCoSE** layout; PMI scoring computed in `graphCompute.ts` |
+| ZIP export | **JSZip** (client‑side) |
+| Frontmatter parsing | hand‑rolled parser in `skillParser.ts` (mirrors `gray-matter`) |
 
-### Storage documents
+**Two persistence patterns:**
+- **One document per skill** (type `se-ai-fieldcraft-skill`) — scales to large catalogs; skills are discovered by listing accessible documents and filtering by type.
+- **Singleton blobs** (type `se-ai-fieldcraft`) — settings, prompt history, draft, credentials, download events, and graph data each live in a single JSON document read/written atomically.
 
-| Document name | Type | Contents |
+A legacy all‑in‑one `skills` blob is auto‑migrated to per‑skill documents on first load, then deleted.
+
+---
+
+## Storage Schema
+
+| Document | Type | Contents |
 |---|---|---|
-| `<skill-name>` | `se-ai-fieldcraft-skill` | Skill JSON including content, metadata, version history, references |
-| `prompts` | `se-ai-fieldcraft` | Array of saved system prompt entries |
-| `settings` | `se-ai-fieldcraft` | App settings (sources, templates, tokens) |
-| `anthropic-credentials` | `se-ai-fieldcraft` | Anthropic API key (isolated) |
-| `skill-downloads` | `se-ai-fieldcraft` | Array of download events `{skillId, timestamp}` |
+| *(one per skill)* | `se-ai-fieldcraft-skill` | Full `Skill` JSON: content, metadata, `versionHistory[]`, `references[]` |
+| `prompts` | `se-ai-fieldcraft` | Saved system‑prompt history (`PromptEntry[]`, up to 50) |
+| `prompt-draft` | `se-ai-fieldcraft` | Autosave working copy of the current prompt |
+| `settings` | `se-ai-fieldcraft` | Sources, categories, platforms, templates, tokens, topology params |
+| `anthropic-credentials` | `se-ai-fieldcraft` | Anthropic API key (isolated document) |
+| `skill-downloads` | `se-ai-fieldcraft` | Download events `{ skillId, timestamp }[]` |
+| `graph-edges` | `se-ai-fieldcraft` | Computed topology edges |
+| `graph-clusters` | `se-ai-fieldcraft` | Detected skill clusters |
+| `cooccurrence-matrix` | `se-ai-fieldcraft` | Skill co‑occurrence counts + frequencies |
+| *(watcher assets)* | `se-ai-fieldcraft-binary` | `skill_watcher` binaries and config template |
+
+Download tracking is batched: `recordDownloads(ids[])` reads once, appends all events, and writes once — O(1) API calls regardless of how many skills were downloaded.
+
+---
+
+## Skill Data Model
+
+```typescript
+interface Skill {
+  id: string;                 // document id (slug)
+  name: string;
+  description: string;
+  source: string;             // "Claude Code", "Claude Chat", …
+  category?: string;          // parsed or keyword-inferred
+  tags: string[];
+  tools: string[];
+  model?: string;
+  summary: string;            // up to ~4 bullets, or first paragraph
+  bodyLineCount: number;
+  content: string;            // raw SKILL.md
+  uploadedAt: string;         // ISO
+  version?: string;           // "1.0", "2.1", …
+  versionedAt?: string;       // ISO
+  token_weight?: number;      // ≈ content.length / 4
+  tool_targets?: string[];    // regex-scanned (Claude Code, Copilot, Cursor, MCP, …)
+  context_triggers?: string[];// AI-enriched
+  depends_on?: string[];      // AI-enriched
+  references?: SkillReference[];      // files from references/
+  versionHistory?: SkillVersionSnapshot[];
+  pinned?: boolean;
+  platform?: string;
+  isPublic?: boolean;         // mirrors DT document visibility
+}
+
+interface SkillReference { filename: string; path: string; content: string; }
+```
+
+**Parsing (`skillParser.ts`)** extracts YAML frontmatter (BOM/CRLF safe; supports list and inline‑array values), falls back to folder/file name and first paragraph where fields are missing, infers a category via weighted keyword rules when none is declared, and computes `token_weight` and `tool_targets` locally (no API call).
+
+---
+
+## AI Enrichment & Recommendations
+
+Two App Functions run server‑side (`functions.call(...)` from `anthropicEnrich.ts`); both take the user's Anthropic key and model and return structured JSON:
+
+- **`api/enrich-skill.function.ts`** — given a skill's content, returns either `context_triggers` (3–5 short "use when" phrases) or `depends_on` (skill names filtered to your existing catalog).
+- **`api/recommend-skills.function.ts`** — given a Tasks description plus the catalog's skills and their triggers, returns up to 5 recommendations, each with a one‑sentence reason.
+
+Running these server‑side keeps the API key out of the browser and sidesteps the Dynatrace app CSP, which blocks direct `connect-src` to external domains.
+
+---
+
+## Topology Graph
+
+`graphCompute.ts` derives the graph from two signals:
+
+- **Behavioral edges** — a co‑occurrence matrix is built from prompt history, scored with **PMI** (pointwise mutual information) normalized to `[0,1]`, and emitted as `co_occurs_with` edges with a confidence tier (high ≥ 0.7, medium ≥ 0.4, else low).
+- **Declared edges** — `depends_on` becomes `depends_on` edges; `references[]` becomes `references` edges (internal when a reference matches a catalog skill, otherwise a virtual `ref:*` node).
+
+Connected components above the PMI threshold are grouped into **clusters**. The graph falls back to declared edges only when there isn't enough prompt history (cold start). Threshold, traversal depth, auto‑recompute cadence, and isolated‑node visibility are all tunable in **Settings → Topology**.
+
+---
+
+## skill_watcher — local sync tool
+
+`skill_watcher` keeps a local directory of `SKILL.md` files continuously synced into the app's document store, so authoring skills on disk automatically updates the catalog.
+
+- **What it does** — recursively scans a directory, parses each `SKILL.md` (same frontmatter + category logic as the browser), and uploads new/changed skills via the Document API with optimistic locking. It detects staleness by comparing local mtime to the remote `versionedAt`/`uploadedAt`, bumps versions (major on a new day, minor same day), archives prior versions, and can optionally call Anthropic for `context_triggers` and `depends_on`.
+- **Two implementations** — `skill_watcher.go` is **canonical** (stdlib‑only; pre‑built Linux and Windows binaries ship in `scripts/dist/` and are downloadable from **Settings → skill_watcher**). `skill_watcher.py` is a functionally equivalent Python 3.11+ reference (needs `requests`). Both share one config format.
+- **Run it:**
+  ```bash
+  ./skill_watcher --directory ~/.claude/skills --token dt0s16.XXXX --interval 60
+  # one-shot: --interval 0   ·   preview only: --dry-run
+  ```
+  Common flags: `--source` (label, default `Claude Code`), `--base-url` (tenant), `--anthropic-key`, `--anthropic-model` (default `claude-haiku-4-5-20251001`). Settings can also be supplied via `skill_watcher.toml`. See [`scripts/README.md`](scripts/README.md) for build and config details.
+
+---
+
+## API Reference
+
+The catalog is plain Document API data, so it's fully scriptable. `openApiSpec.ts` exposes an **OpenAPI 3.0** description of the endpoints (downloadable from **Settings → API reference**):
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/platform/document/v1/documents` | Create a skill |
+| `GET` | `/platform/document/v1/documents` | List skills (filter by type) |
+| `GET` | `/platform/document/v1/documents/{id}/content` | Fetch a skill's JSON |
+| `PUT` | `/platform/document/v1/documents/{id}/content` | Update a skill (`optimisticLockingVersion`) |
+| `DELETE` | `/platform/document/v1/documents/{id}` | Delete a skill |
+
+Authenticate with `Authorization: Api-Token <platform-token>` and the `document:documents:*` scopes.
+
+---
+
+## Project Structure
+
+```
+se-ai-fieldcraft/                # the app (this directory)
+├── app.config.json              # app metadata, version, DT scopes
+├── package.json
+├── api/                         # server-side App Functions
+│   ├── enrich-skill.function.ts     # Anthropic: context_triggers / depends_on
+│   ├── recommend-skills.function.ts # Anthropic: skill recommendations
+│   └── tsconfig.json                # typeRoots must use ../node_modules/ paths
+├── ui/
+│   ├── main.tsx
+│   ├── app/
+│   │   ├── App.tsx              # routes
+│   │   ├── tokens.css           # Dynatrace-tinted dark design tokens
+│   │   ├── components/          # Header, Panel, Section, PageTitle, Card, Kpi, VersionHistoryModal
+│   │   └── pages/               # Skills, SystemPrompt, Topology, Settings, About (+ Home, Data)
+│   ├── lib/
+│   │   ├── storage.ts           # all Document API CRUD + download tracking
+│   │   ├── skillParser.ts       # SKILL.md frontmatter + category inference
+│   │   ├── graphCompute.ts      # co-occurrence, PMI, edges, clusters
+│   │   ├── anthropicEnrich.ts   # App Function client wrappers
+│   │   ├── skillDownload.ts     # JSZip single/bulk export
+│   │   ├── openApiSpec.ts       # OpenAPI 3.0 spec + download
+│   │   ├── starterPrompt.ts     # default CLAUDE.md sections
+│   │   └── useMediaQuery.ts     # responsive hook
+│   └── assets/                  # icons + logos (se-fieldcraft-icon.svg)
+├── scripts/                     # skill_watcher (Go canonical + Python ref + binaries)
+└── docs/screenshots/
+```
+
+The app source lives one level down (`se-ai-fieldcraft/se-ai-fieldcraft/`); the repo root holds tooling, design handoffs (`design_handoff_*` mockup directories), and a higher‑level `README.md`.
+
+---
+
+## Theming
+
+A single **dark** palette (`ui/app/tokens.css`) tinted with the Dynatrace brand colors — purple `#6F2DA8`, blue `#1496FF`, lime `#BEDF2A`, green `#73BE28` — exposed as CSS custom properties (`--bg*`, `--fg*`, `--border*`, `--warn`, `--danger`, `--radius*`). When rendering text over colored fills, prefer Strato's theme‑aware `var(--dt-color-text-*)` tokens; never hard‑code accent colors as text (they fail WCAG AA contrast).
 
 ---
 
@@ -115,8 +315,16 @@ The token needs `document:documents:read`, `document:documents:write`, and `docu
 
 | Command | Description |
 |---|---|
-| `npm run start` | Start dev server with hot reload |
+| `npm run start` | Dev server with hot reload |
 | `npm run build` | Production build to `dist/` |
-| `npm run deploy` | Build and deploy to DT environment |
-| `npm run uninstall` | Remove app from DT environment |
-| `npm run lint` | Run ESLint |
+| `npm run deploy` | Build and deploy to the environment in `app.config.json` |
+| `npm run uninstall` | Remove the app from the environment |
+| `npm run lint` | ESLint (typescript‑eslint, react‑hooks, security, no‑secrets, MS SDL) |
+
+---
+
+## Versioning
+
+The app version is the single source of truth in `ui/app/components/Header.tsx` (`APP_VERSION`); `app.config.json` must match, and the Settings and About pages both read from the header constant so they never drift. Dynatrace rejects re‑deploying an existing version with a changed checksum, so **bump the version** in both `Header.tsx` and `app.config.json` before every deploy.
+
+Skill records version independently: minor bump for same‑day edits, major bump across days, with a full snapshot appended to `versionHistory[]` on each change.

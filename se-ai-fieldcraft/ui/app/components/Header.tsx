@@ -6,9 +6,10 @@ const NAV_ITEMS = [
   { to: "/prompt", label: "System Prompt" },
   { to: "/topology", label: "Topology" },
   { to: "/settings", label: "Settings" },
+  { to: "/about", label: "About" },
 ];
 
-const APP_VERSION = "v0.27.9";
+export const APP_VERSION = "v0.27.12";
 
 interface HeaderProps {
   right?: React.ReactNode;
@@ -30,16 +31,12 @@ export const Header: React.FC<HeaderProps> = ({ right }) => {
       }}
     >
       <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
-        <span
-          style={{
-            width: 24,
-            height: 24,
-            borderRadius: 6,
-            background: "linear-gradient(135deg, var(--dt-purple) 0%, var(--dt-blue) 100%)",
-            display: "inline-block",
-            position: "relative",
-            top: 4,
-          }}
+        <img
+          src="./assets/se-fieldcraft-icon.svg"
+          alt="SE AI Fieldcraft"
+          width={24}
+          height={24}
+          style={{ borderRadius: 6, display: "inline-block", position: "relative", top: 5 }}
         />
         <span style={{ fontSize: 15, fontWeight: 600, color: "var(--fg)", letterSpacing: "-0.005em" }}>
           SE AI Fieldcraft

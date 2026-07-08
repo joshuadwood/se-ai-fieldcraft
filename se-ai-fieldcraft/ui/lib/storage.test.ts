@@ -1,0 +1,199 @@
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { documentsClient } from "@dynatrace-sdk/client-document";
+import { bumpVersion, normalizeSettings, defaultSettings, DEFAULT_SOURCES, PROTECTED_SOURCES, recordDownloads, listSkills } from "./storage";
+
+vi.mock("@dynatrace-sdk/client-document", () => ({
+  documentsClient: {
+    listDocuments: vi.fn(),
+    createDocument: vi.fn(),
+    updateDocument: vi.fn(),
+    updateDocumentContent: vi.fn(),
+    deleteDocument: vi.fn(),
+    downloadDocumentContent: vi.fn(),
+  },
+}));
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("bumpVersion", () => {
+  it("starts a brand-new skill at version 1.0, anchored to the fallback date", () => {
+    const result = bumpVersion(undefined, undefined, "2026-01-01T00:00:00.000Z");
+    expect(result).toEqual({ version: "1.0", versionedAt: "2026-01-01T00:00:00.000Z" });
+  });
+
+  it("bumps the minor version for a same-day edit", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-05T15:00:00.000Z"));
+    const result = bumpVersion("1.0", "2026-03-05T09:00:00.000Z", "2026-03-05T09:00:00.000Z");
+    expect(result.version).toBe("1.1");
+  });
+
+  it("bumps the major version for a next-day edit", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-06T09:00:00.000Z"));
+    const result = bumpVersion("1.1", "2026-03-05T09:00:00.000Z", "2026-03-05T09:00:00.000Z");
+    expect(result.version).toBe("2.0");
+  });
+
+  it("does not carry the minor digit over 9 (1.9 -> 1.10, not 2.0)", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-05T15:00:00.000Z"));
+    const result = bumpVersion("1.9", "2026-03-05T09:00:00.000Z", "2026-03-05T09:00:00.000Z");
+    expect(result.version).toBe("1.10");
+  });
+
+  it("falls back to fallbackDate for the day comparison when versionedAt is missing", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-05T15:00:00.000Z"));
+    const result = bumpVersion("1.0", undefined, "2026-03-05T09:00:00.000Z");
+    expect(result.version).toBe("1.1");
+  });
+});
+
+describe("defaultSettings", () => {
+  it("defaults to Claude Code with the built-in source list", () => {
+    const settings = defaultSettings();
+    expect(settings.defaultSource).toBe("Claude Code");
+    expect(settings.sources).toEqual(DEFAULT_SOURCES);
+  });
+
+  it("returns a fresh array each call, not a shared reference", () => {
+    const a = defaultSettings();
+    const b = defaultSettings();
+    expect(a.sources).not.toBe(b.sources);
+  });
+});
+
+describe("normalizeSettings", () => {
+  it("returns defaultSettings() when given null or undefined", () => {
+    expect(normalizeSettings(null)).toEqual(defaultSettings());
+    expect(normalizeSettings(undefined)).toEqual(defaultSettings());
+  });
+
+  it("always includes protected sources even if omitted from input", () => {
+    const result = normalizeSettings({ sources: ["My Custom Source"] });
+    for (const protectedSource of PROTECTED_SOURCES) {
+      expect(result.sources).toContain(protectedSource);
+    }
+    expect(result.sources).toContain("My Custom Source");
+  });
+
+  it("falls back to the first resolved source when defaultSource isn't in the list", () => {
+    const result = normalizeSettings({ defaultSource: "Not A Real Source", sources: ["Claude Code"] });
+    expect(result.defaultSource).toBe(result.sources[0]);
+  });
+
+  it("filters blank/non-string entries out of customCategories and customPlatforms", () => {
+    const result = normalizeSettings({ customCategories: ["Valid", "", "  ", "Also Valid"], customPlatforms: ["Web", 42 as unknown as string] });
+    expect(result.customCategories).toEqual(["Valid", "Also Valid"]);
+    expect(result.customPlatforms).toEqual(["Web"]);
+  });
+
+  it("only preserves documentVisibility 'public'; anything else defaults to private", () => {
+    expect(normalizeSettings({ documentVisibility: "public" }).documentVisibility).toBe("public");
+    expect(normalizeSettings({ documentVisibility: "private" }).documentVisibility).toBe("private");
+    expect(normalizeSettings({}).documentVisibility).toBe("private");
+  });
+
+  it("defaults numeric graph-tuning fields when not numbers", () => {
+    const result = normalizeSettings({});
+    expect(result.pmiThreshold).toBe(0.4);
+    expect(result.graphDepth).toBe(2);
+    expect(result.autoRecomputeEvery).toBe(5);
+    expect(result.promptsSinceLastRecompute).toBe(0);
+  });
+
+  it("preserves valid numeric graph-tuning fields", () => {
+    const result = normalizeSettings({ pmiThreshold: 0.7, graphDepth: 4, autoRecomputeEvery: 10, promptsSinceLastRecompute: 3 });
+    expect(result.pmiThreshold).toBe(0.7);
+    expect(result.graphDepth).toBe(4);
+    expect(result.autoRecomputeEvery).toBe(10);
+    expect(result.promptsSinceLastRecompute).toBe(3);
+  });
+
+  it("defaults showIsolatedNodes to true when not a boolean", () => {
+    expect(normalizeSettings({}).showIsolatedNodes).toBe(true);
+    expect(normalizeSettings({ showIsolatedNodes: false }).showIsolatedNodes).toBe(false);
+  });
+});
+
+// ── Mocked SDK-boundary tests ───────────────────────────────────────────────
+
+function mockBlobDoc(id: string, name: string) {
+  return { id, name, type: "se-ai-fieldcraft", version: "v1", isPrivate: true };
+}
+
+beforeEach(() => {
+  vi.mocked(documentsClient.listDocuments).mockReset();
+  vi.mocked(documentsClient.createDocument).mockReset();
+  vi.mocked(documentsClient.updateDocumentContent).mockReset();
+  vi.mocked(documentsClient.deleteDocument).mockReset();
+  vi.mocked(documentsClient.downloadDocumentContent).mockReset();
+});
+
+describe("recordDownloads (batching)", () => {
+  it("writes exactly once regardless of how many skill IDs are recorded", async () => {
+    // Simulate an existing "skill-downloads" blob with no prior events.
+    vi.mocked(documentsClient.listDocuments).mockResolvedValue({
+      documents: [mockBlobDoc("downloads-1", "skill-downloads")],
+    } as never);
+    vi.mocked(documentsClient.downloadDocumentContent).mockResolvedValue(new Blob([JSON.stringify([])]) as never);
+    vi.mocked(documentsClient.updateDocumentContent).mockResolvedValue(undefined as never);
+
+    await recordDownloads(["a", "b", "c", "d", "e"]);
+
+    expect(documentsClient.updateDocumentContent).toHaveBeenCalledTimes(1);
+    const call = vi.mocked(documentsClient.updateDocumentContent).mock.calls[0][0] as { body: { content: Blob } };
+    const written = JSON.parse(await call.body.content.text());
+    expect(written).toHaveLength(5);
+    expect(written.map((e: { skillId: string }) => e.skillId)).toEqual(["a", "b", "c", "d", "e"]);
+  });
+
+  it("does nothing when given an empty list of skill IDs", async () => {
+    await recordDownloads([]);
+    expect(documentsClient.listDocuments).not.toHaveBeenCalled();
+    expect(documentsClient.updateDocumentContent).not.toHaveBeenCalled();
+  });
+});
+
+describe("listSkills (legacy migration)", () => {
+  it("migrates the legacy skills blob into per-skill documents and deletes it exactly once", async () => {
+    const legacyItems = [
+      { id: "old-1", name: "Old Skill One", description: "desc one", source: "Claude Code", content: "line1\nline2", uploadedAt: "2026-01-01T00:00:00.000Z" },
+      { id: "old-2", name: "Old Skill Two", description: "desc two", source: "Claude Code", content: "line1", uploadedAt: "2026-01-01T00:00:00.000Z" },
+    ];
+
+    vi.mocked(documentsClient.listDocuments).mockImplementation(async (params: unknown) => {
+      const filter = (params as { filter?: string }).filter ?? "";
+      if (filter.includes("name == 'skills'")) {
+        return { documents: [mockBlobDoc("legacy-1", "skills")] } as never;
+      }
+      // Unfiltered listAllAccessibleDocuments() calls (dedup check inside saveSkill,
+      // and the final doc listing inside listSkills) — no pre-existing skill docs.
+      return { documents: [] } as never;
+    });
+    vi.mocked(documentsClient.downloadDocumentContent).mockResolvedValue(new Blob([JSON.stringify(legacyItems)]) as never);
+    vi.mocked(documentsClient.createDocument).mockResolvedValue({ id: "new-doc", version: "v1" } as never);
+    vi.mocked(documentsClient.deleteDocument).mockResolvedValue(undefined as never);
+
+    await listSkills();
+
+    expect(documentsClient.createDocument).toHaveBeenCalledTimes(legacyItems.length);
+    expect(documentsClient.deleteDocument).toHaveBeenCalledTimes(1);
+    expect(documentsClient.deleteDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "legacy-1" })
+    );
+  });
+
+  it("does nothing when no legacy blob exists", async () => {
+    vi.mocked(documentsClient.listDocuments).mockResolvedValue({ documents: [] } as never);
+
+    const result = await listSkills();
+
+    expect(result).toEqual([]);
+    expect(documentsClient.deleteDocument).not.toHaveBeenCalled();
+    expect(documentsClient.createDocument).not.toHaveBeenCalled();
+  });
+});

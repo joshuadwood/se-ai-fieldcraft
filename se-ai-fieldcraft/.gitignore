@@ -38,3 +38,10 @@ Thumbs.db
 # app-settings plugin local files
 /settings/local-mock-data/secrets.json
 /settings/local-mock-data/persistence/
+
+# Smoke test screenshots
+/smoke/artifacts/
+
+# UI-automation screenshots and Python caches
+/artifacts/
+scripts/__pycache__/

@@ -25,6 +25,8 @@ import {
 } from "../../lib/anthropicEnrich";
 import { VersionHistoryModal } from "../components/VersionHistoryModal";
 import { downloadAllSkillsZip, downloadSkillZip } from "../../lib/skillDownload";
+import { importSkillsZip } from "../../lib/skillImport";
+import { onCommand } from "../../lib/commandBus";
 import { useIsMobile } from "../../lib/useMediaQuery";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -172,6 +174,10 @@ function CardSparkline({ values, total, isNew }: { values: number[]; total: numb
 
 // ── Stat strip sparkline (uploads · 14d) ──────────────────────────────────────
 function StatUploadsSparkline({ values }: { values: number[] }) {
+  if (values.every((v) => v === 0)) {
+    return <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: "auto" }}>No uploads yet</div>;
+  }
+
   const W = 200, H = 56, pad = 4;
   const path = sparkPath(values, W, H, pad);
   const max = Math.max(...values, 1);
@@ -941,16 +947,17 @@ function SkillCard({
               ) : (
                 <span
                   key={dep}
+                  title={`No skill named "${dep}" found in the catalog`}
                   style={{
                     fontSize: 11,
                     padding: "2px 7px",
                     borderRadius: 4,
-                    background: "var(--bg-2)",
-                    color: "var(--fg-3)",
-                    border: "1px solid var(--border-soft)",
+                    background: "rgba(224, 168, 0, 0.08)",
+                    color: "var(--warn)",
+                    border: "1px solid rgba(224, 168, 0, 0.3)",
                   }}
                 >
-                  {dep}
+                  ⚠ {dep}
                 </span>
               );
             })}
@@ -1199,6 +1206,8 @@ interface ToastMessage {
   id: string;
   level: "error" | "success";
   text: string;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 // ── Main page ─────────────────────────────────────────────────────────────────
@@ -1236,7 +1245,10 @@ export const SkillsPage = () => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [enriching, setEnriching] = useState(false);
   const [enrichProgress, setEnrichProgress] = useState<[number, number] | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<[number, number] | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const importFileInputRef = useRef<HTMLInputElement>(null);
 
   // Mobile breakpoint — drives the header stack, stat strip, filter drawer
   const isMobile = useIsMobile();
@@ -1249,11 +1261,14 @@ export const SkillsPage = () => {
     console.log("[Skills]", msg);
   }, []);
 
-  const pushToast = useCallback((level: ToastMessage["level"], text: string) => {
-    const id = uid();
-    setToasts((prev) => [...prev, { id, level, text }]);
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), level === "error" ? 8000 : 4000);
-  }, []);
+  const pushToast = useCallback(
+    (level: ToastMessage["level"], text: string, action?: { label: string; onAction: () => void }) => {
+      const id = uid();
+      setToasts((prev) => [...prev, { id, level, text, actionLabel: action?.label, onAction: action?.onAction }]);
+      setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), action ? 6000 : level === "error" ? 8000 : 4000);
+    },
+    []
+  );
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -1273,6 +1288,13 @@ export const SkillsPage = () => {
     loadDownloadEvents().then(setDownloadEvents).catch((e) => log(`Download events load failed: ${String(e)}`));
     refresh();
   }, [refresh, log]);
+
+  // Command palette actions targeting this page
+  useEffect(() => {
+    const offAdd = onCommand("add-skill", () => setUploadOpen(true));
+    const offDownload = onCommand("download-all-skills", () => setShowDownloadAllConfirm(true));
+    return () => { offAdd(); offDownload(); };
+  }, []);
 
   const handleFiles = useCallback(
     async (files: FileList) => {
@@ -1316,6 +1338,7 @@ export const SkillsPage = () => {
       let updatedCount = 0;
       let skippedCount = 0;
       const failures: string[] = [];
+      const warnings: string[] = [];
 
       for (const file of skillFiles) {
         const path = file.webkitRelativePath || file.name;
@@ -1324,6 +1347,12 @@ export const SkillsPage = () => {
           const parsed = parseSkillFile(file.name, text, path);
           const tokenWeight = computeTokenWeight(text);
           const toolTargets = scanToolTargets(text);
+
+          // Pre-commit validation — non-blocking, surfaced in the debug log and summary toast
+          if (parsed.description === "No description provided." || parsed.description.trim().length < 10) {
+            warnings.push(`${parsed.name}: missing or very short description`);
+            log(`warning: ${parsed.name} has no meaningful description`);
+          }
 
           // Staleness check: skip if the local file is not newer than the remote skill
           const existingSkill = existingByName.get(parsed.name.toLowerCase());
@@ -1415,20 +1444,80 @@ export const SkillsPage = () => {
         pushToast("error", `${failures.length} skill(s) failed to save. Open Debug Log for details.`);
         setShowDebug(true);
       }
+      if (warnings.length > 0) {
+        pushToast("error", `${warnings.length} skill(s) uploaded with a thin description. Open Debug Log for details.`);
+        setShowDebug(true);
+      }
       await refresh();
     },
     [source, customSource, recursive, pushToast, refresh, log, anthropicKey, settings, skills]
   );
 
+  const handleImportZip = useCallback(
+    async (file: File) => {
+      const effectiveSource = source === "Other" && customSource.trim() ? customSource.trim() : source;
+      setImporting(true);
+      setImportProgress(null);
+      try {
+        const result = await importSkillsZip(file, {
+          source: effectiveSource,
+          isPublic: settings?.documentVisibility === "public",
+          onProgress: (done, total) => setImportProgress([done, total]),
+        });
+        if (result.imported > 0) {
+          pushToast("success", `Imported ${result.imported} skill(s) from ${file.name}.`);
+        }
+        if (result.warnings.length > 0) {
+          for (const w of result.warnings) log(`import warning: ${w}`);
+          pushToast("error", `${result.warnings.length} imported skill(s) have a thin description. Open Debug Log for details.`);
+          setShowDebug(true);
+        }
+        if (result.failures.length > 0) {
+          for (const f of result.failures) log(`import failed: ${f}`);
+          pushToast("error", `${result.failures.length} folder(s) failed to import. Open Debug Log for details.`);
+          setShowDebug(true);
+        }
+        if (result.imported === 0 && result.failures.length === 0) {
+          pushToast("error", `No skill folders found in ${file.name}. Expected the structure produced by "Download all".`);
+        }
+      } catch (e) {
+        pushToast("error", `Import failed: ${String(e)}`);
+      } finally {
+        setImporting(false);
+        setImportProgress(null);
+      }
+      await refresh();
+    },
+    [source, customSource, settings, pushToast, log, refresh]
+  );
+
   const handleDelete = useCallback(async (id: string) => {
+    const snapshot = skills.find((s) => s.id === id);
     try {
       await deleteSkill(id);
-      pushToast("success", "Skill removed.");
+      pushToast(
+        "success",
+        "Skill removed.",
+        snapshot
+          ? {
+              label: "Undo",
+              onAction: async () => {
+                try {
+                  await saveSkill({ ...snapshot, id: "" }, snapshot.isPublic ?? false);
+                  pushToast("success", "Skill restored.");
+                  await refresh();
+                } catch (e) {
+                  pushToast("error", `Restore failed: ${String(e)}`);
+                }
+              },
+            }
+          : undefined
+      );
       await refresh();
     } catch (e) {
       pushToast("error", `Delete failed: ${String(e)}`);
     }
-  }, [pushToast, refresh]);
+  }, [skills, pushToast, refresh]);
 
   const handlePinToggle = useCallback(async (id: string, pinned: boolean) => {
     try {
@@ -1862,6 +1951,32 @@ export const SkillsPage = () => {
               : (downloadingAll && downloadAllProgress ? `${downloadAllProgress[0]}/${downloadAllProgress[1]}` : "Download all")}
           </button>
           <button
+            onClick={() => importFileInputRef.current?.click()}
+            disabled={importing}
+            title={isMobile ? "Import a catalog ZIP" : undefined}
+            aria-label="Import skills from a ZIP file"
+            style={{
+              padding: isMobile ? "10px 14px" : "10px 16px",
+              borderRadius: 8,
+              border: "1px solid var(--border)",
+              color: "var(--fg)",
+              background: "transparent",
+              fontSize: 13,
+              fontWeight: 500,
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              cursor: importing ? "not-allowed" : "pointer",
+              opacity: importing ? 0.5 : 1,
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 9v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9M7 8l5-5 5 5M12 3v13" /></svg>
+            {isMobile
+              ? (importing && importProgress ? `${importProgress[0]}/${importProgress[1]}` : null)
+              : (importing && importProgress ? `${importProgress[0]}/${importProgress[1]}` : "Import")}
+          </button>
+          <button
             onClick={() => setUploadOpen(true)}
             style={{
               padding: "10px 18px",
@@ -1899,9 +2014,35 @@ export const SkillsPage = () => {
                 borderRadius: 6,
                 padding: "8px 12px",
                 fontSize: 13,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
               }}
             >
-              {t.text}
+              <span>{t.text}</span>
+              {t.actionLabel && t.onAction && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    t.onAction!();
+                    setToasts((prev) => prev.filter((x) => x.id !== t.id));
+                  }}
+                  style={{
+                    flexShrink: 0,
+                    background: "transparent",
+                    border: "1px solid currentColor",
+                    color: "inherit",
+                    borderRadius: 4,
+                    padding: "3px 10px",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  {t.actionLabel}
+                </button>
+              )}
             </div>
           ))}
         </div>
@@ -1932,7 +2073,7 @@ export const SkillsPage = () => {
           <div style={statLabelStyle}>Sources</div>
           <div style={statNumStyle}>{sourceCounts.size}</div>
           <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: "auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {Array.from(sourceCounts.keys()).join(" · ") || "—"}
+            {Array.from(sourceCounts.keys()).join(" · ") || "No sources yet"}
           </div>
         </div>
         <div style={statStyle}>
@@ -2180,6 +2321,19 @@ export const SkillsPage = () => {
         style={{ display: "none" }}
         onChange={(e) => {
           if (e.target.files) handleFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+
+      {/* Hidden file input for catalog ZIP import */}
+      <input
+        ref={importFileInputRef}
+        type="file"
+        accept=".zip"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) handleImportZip(file);
           e.target.value = "";
         }}
       />

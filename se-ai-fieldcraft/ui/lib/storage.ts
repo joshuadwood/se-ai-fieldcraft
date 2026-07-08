@@ -191,7 +191,7 @@ async function writeBlob<T>(name: string, data: T): Promise<void> {
 }
 
 // ── Versioning ────────────────────────────────────────────────────────────────
-function bumpVersion(
+export function bumpVersion(
   currentVersion: string | undefined,
   versionedAt: string | undefined,
   fallbackDate: string

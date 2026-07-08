@@ -11,7 +11,7 @@ export interface SkillRecommendation {
   reason: string;
 }
 
-function parseRecommendations(text: string): Array<{ skillId: string; skillName: string; reason: string }> {
+export function parseRecommendations(text: string): Array<{ skillId: string; skillName: string; reason: string }> {
   const match = text.match(/\[[\s\S]*?\]/);
   if (!match) return [];
   try {

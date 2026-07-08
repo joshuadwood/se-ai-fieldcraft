@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
 import { downloadOpenApiSpec, SKILL_API_SPEC } from "../../lib/openApiSpec";
 import {
   defaultSettings,
@@ -17,6 +18,7 @@ import {
   type BinaryAsset,
 } from "../../lib/storage";
 import { ANTHROPIC_MODELS, DEFAULT_ANTHROPIC_MODEL } from "../../lib/anthropicEnrich";
+import { APP_VERSION as HEADER_APP_VERSION } from "../components/Header";
 
 // ── Section model ─────────────────────────────────────────────────────────────
 type SectionId =
@@ -66,11 +68,12 @@ const RAIL: RailGroup[] = [
   },
   {
     group: "Other",
-    items: [{ id: "topology", label: "Topology", color: "var(--dt-blue)" }],
+    items: [{ id: "topology", label: "Graph settings", color: "var(--dt-blue)" }],
   },
 ];
 
-const APP_VERSION = "0.27.3";
+// Single source of truth: the version string shown in the top-left navbar.
+const APP_VERSION = HEADER_APP_VERSION.replace(/^v/, "");
 const TENANT_HOST = "qof78400.apps.dynatrace.com";
 
 // ── Draft / diff model ────────────────────────────────────────────────────────
@@ -668,7 +671,7 @@ function SectionApiAccess({ draft, setDraft, saved }: { draft: Draft; setDraft: 
           <SecretField
             value={draft.settings.apiToken ?? ""}
             onChange={(v) => setDraft({ ...draft, settings: { ...draft.settings, apiToken: v || undefined } })}
-            placeholder="dt0s01.XXXX…"
+            placeholder="Not set — paste a token, e.g. dt0s01.XXXX…"
             unsaved={apiUnsaved}
             savedAt={saved.settings.apiToken ? "saved" : undefined}
             scopesHint={
@@ -709,7 +712,7 @@ function SectionAnthropic({
           <SecretField
             value={draft.anthropicKey}
             onChange={(v) => setDraft({ ...draft, anthropicKey: v })}
-            placeholder="sk-ant-api03-…"
+            placeholder="Not set — paste a key, e.g. sk-ant-api03-…"
             unsaved={keyUnsaved}
             savedAt={savedAnthropicAt ?? undefined}
           />
@@ -1921,14 +1924,14 @@ export const SettingsPage = () => {
 
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
 
-  // Active section — persist via URL hash
-  const initialSection = (typeof window !== "undefined" && window.location.hash?.slice(1)) || "info";
-  const [activeSection, setActiveSection] = useState<SectionId>(
-    (RAIL.flatMap((g) => g.items).find((it) => it.id === initialSection)?.id as SectionId) ?? "info"
-  );
-  useEffect(() => {
-    if (typeof window !== "undefined") window.location.hash = activeSection;
-  }, [activeSection]);
+  // Active section — persisted via a real route segment (/settings/:section) rather
+  // than a URL fragment, since the Dynatrace platform iframe doesn't forward URL
+  // fragments to the app on a fresh navigation, only the pathname.
+  const { section: routeSection } = useParams<{ section?: string }>();
+  const navigate = useNavigate();
+  const activeSection: SectionId =
+    (RAIL.flatMap((g) => g.items).find((it) => it.id === routeSection)?.id as SectionId) ?? "info";
+  const goToSection = useCallback((id: SectionId) => navigate(`/settings/${id}`, { replace: true }), [navigate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2185,7 +2188,7 @@ export const SettingsPage = () => {
                 return (
                   <button
                     key={it.id}
-                    onClick={() => setActiveSection(it.id)}
+                    onClick={() => goToSection(it.id)}
                     style={{
                       display: "flex",
                       alignItems: "center",
