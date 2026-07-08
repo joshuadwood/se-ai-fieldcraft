@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { ProgressBar } from "@dynatrace/strato-components/content";
 import { computeTokenWeight, isSkillFile, parseSkillFile, scanToolTargets } from "../../lib/skillParser";
 import {
+  backfillUsageFromHistory,
   debugListAllDocuments,
   deleteSkill,
   listSkills,
@@ -1317,7 +1318,12 @@ export const SkillsPage = () => {
     loadSettings().then((s) => { setSettings(s); setSource(s.defaultSource); }).catch((e) => log(`Settings load failed: ${String(e)}`));
     loadAnthropicKey().then(setAnthropicKey).catch((e) => log(`Anthropic key load failed: ${String(e)}`));
     loadDownloadEvents().then(setDownloadEvents).catch((e) => log(`Download events load failed: ${String(e)}`));
-    loadUsageEvents().then(setUsageEvents).catch((e) => log(`Usage events load failed: ${String(e)}`));
+    backfillUsageFromHistory()
+      .then((n) => { if (n > 0) log(`Backfilled ${n} usage event(s) from prompt history`); })
+      .catch((e) => log(`Usage backfill failed: ${String(e)}`))
+      .finally(() => {
+        loadUsageEvents().then(setUsageEvents).catch((e) => log(`Usage events load failed: ${String(e)}`));
+      });
     refresh();
   }, [refresh, log]);
 

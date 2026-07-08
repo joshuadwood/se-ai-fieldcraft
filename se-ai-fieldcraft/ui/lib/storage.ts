@@ -656,6 +656,31 @@ export async function recordUsages(skillIds: string[]): Promise<void> {
   await writeBlob(DOC_NAME_USAGE, events);
 }
 
+// One-time seeding of usage events from existing prompt history, so the KPI
+// reflects prompts saved before usage tracking existed. Guarded by a marker
+// blob so it runs at most once — subsequent saves append via recordUsages.
+// Each historical skill reference becomes a usage event stamped at the prompt's
+// createdAt. Returns the number of events backfilled.
+const DOC_NAME_USAGE_BACKFILL = "skill-usage-backfill";
+
+export async function backfillUsageFromHistory(): Promise<number> {
+  const marker = await readBlob<{ done: boolean }>(DOC_NAME_USAGE_BACKFILL, { done: false });
+  if (marker.done) return 0;
+
+  const history = await loadPrompts();
+  const events = await loadUsageEvents();
+  let added = 0;
+  for (const entry of history) {
+    for (const skillId of entry.skill_ids ?? []) {
+      events.push({ skillId, timestamp: entry.createdAt });
+      added++;
+    }
+  }
+  if (added > 0) await writeBlob(DOC_NAME_USAGE, events);
+  await writeBlob(DOC_NAME_USAGE_BACKFILL, { done: true });
+  return added;
+}
+
 // ── Graph data (singleton blobs) ──────────────────────────────────────────────
 export interface StoredGraphEdge {
   source_id: string;

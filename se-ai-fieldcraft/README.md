@@ -2,7 +2,7 @@
 
 A Dynatrace **Strato** app for building a library of AI **skills** and **system prompts**. It catalogs Claude `SKILL.md` files, enriches them with AI‑computed context triggers and dependencies, visualizes how they relate to one another as a topology graph, and composes downloadable `CLAUDE.md` system prompts from reusable sections. All data is persisted on the Dynatrace platform via the Document API.
 
-**Current version:** `v0.27.13`
+**Current version:** `v0.27.14`
 **App ID:** `my.se.ai.fieldcraft` · **Environment:** `https://qof78400.apps.dynatrace.com/`
 
 > ⚠️ **Disclaimer:** field developed, not supported by Dynatrace. Use at your own risk.
@@ -93,7 +93,7 @@ Configure sources, categories, platforms, DT platform & Anthropic credentials, d
 ### Topology Graph
 - Interactive **Cytoscape + fCoSE** force‑directed graph of the skill library.
 - Three edge types, color‑coded: **co‑occurs** (behavioral, blue), **depends** (declared, purple), **references** (green), with animated "marching ant" dashes (respecting `prefers-reduced-motion`).
-- **Focus mode** isolates a node and its neighbors; **facets** panel filters the skill set; an **inspector** panel shows per‑skill metadata (tokens, avg PMI, edge counts, persistence rate) and top edges.
+- **Focus mode** isolates a node and its neighbors; **facets** panel filters the skill set; an **inspector** panel shows per‑skill metadata (tokens, avg PMI, prompt uses, edge counts, persistence rate) and top edges.
 - **Toolbar** — PMI threshold slider, edge‑type toggles, category/source filters, node search, show‑isolated toggle.
 - **Seed Prompt** — jump straight to the System Prompt builder pre‑loaded with a skill.
 - Zoom / fit controls, a minimap, and node positions persisted to `localStorage`.

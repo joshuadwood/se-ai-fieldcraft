@@ -12,6 +12,8 @@ import {
   loadGraphClusters,
   saveGraphClusters,
   saveCooccurrenceMatrix,
+  backfillUsageFromHistory,
+  loadUsageEvents,
   type Skill,
   type StoredGraphEdge,
   type StoredCluster,
@@ -526,6 +528,7 @@ function Inspector({
   edges,
   skills,
   persistCounts,
+  usageCounts,
   totalPrompts,
   onFocus,
   onSeedPrompt,
@@ -534,6 +537,7 @@ function Inspector({
   edges: StoredGraphEdge[];
   skills: Skill[];
   persistCounts: Record<string, number>;
+  usageCounts: Record<string, number>;
   totalPrompts: number;
   onFocus: (id: string) => void;
   onSeedPrompt: (ids: string[]) => void;
@@ -645,6 +649,7 @@ function Inspector({
           <span style={inspSectionLabelStyle}>Metadata</span>
           <InspRow k="Tokens" v={skill.token_weight ? skill.token_weight.toLocaleString() : "—"} />
           <InspRow k="Avg PMI" v={avgPmi > 0 ? avgPmi.toFixed(2) : "—"} />
+          <InspRow k="Prompt uses" v={String(usageCounts[skill.id] ?? 0)} />
           <InspRow k="Edges" v={`${outgoing.length} out · ${incoming.length} in`} />
           <InspRow k="Persist" v={totalPrompts > 0 ? `${Math.round(persistRate * 100)}%` : "—"} />
           <InspRow k="Last ingest" v={relativeTime(skill.uploadedAt)} />
@@ -1402,6 +1407,7 @@ export const TopologyPage = () => {
   const [graphEdges, setGraphEdges] = useState<StoredGraphEdge[]>([]);
   const [clusters, setClusters] = useState<StoredCluster[]>([]);
   const [persistCounts, setPersistCounts] = useState<Record<string, number>>({});
+  const [usageCounts, setUsageCounts] = useState<Record<string, number>>({});
   const [totalPrompts, setTotalPrompts] = useState(0);
   const [computedAt, setComputedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1497,6 +1503,15 @@ export const TopologyPage = () => {
         setSkills(loadedSkills);
         setPmiThreshold(settings.pmiThreshold ?? 0.4);
         setShowIsolated(settings.showIsolatedNodes ?? true);
+
+        // Seed usage from history (once) and tally per-skill prompt uses.
+        await backfillUsageFromHistory().catch(() => 0);
+        const usageEvents = await loadUsageEvents().catch(() => []);
+        if (!cancelled) {
+          const uCounts: Record<string, number> = {};
+          for (const e of usageEvents) uCounts[e.skillId] = (uCounts[e.skillId] ?? 0) + 1;
+          setUsageCounts(uCounts);
+        }
 
         const counts: Record<string, number> = {};
         for (const entry of loadedHistory) {
@@ -1891,6 +1906,7 @@ export const TopologyPage = () => {
           edges={graphEdges}
           skills={skills}
           persistCounts={persistCounts}
+          usageCounts={usageCounts}
           totalPrompts={totalPrompts}
           onFocus={(id) => setFocusedSkillId(id)}
           onSeedPrompt={onSeedPrompt}

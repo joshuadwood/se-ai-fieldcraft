@@ -3,7 +3,7 @@
   "environmentUrl": "https://qof78400.apps.dynatrace.com/",
   "app": {
     "name": "SE AI Fieldcraft",
-    "version": "0.27.13",
+    "version": "0.27.14",
     "description": "Catalog Claude skills and build CLAUDE.md system prompts",
     "id": "my.se.ai.fieldcraft",
     "scopes": [

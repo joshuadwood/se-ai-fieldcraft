@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { documentsClient } from "@dynatrace-sdk/client-document";
-import { bumpVersion, normalizeSettings, defaultSettings, DEFAULT_SOURCES, PROTECTED_SOURCES, recordDownloads, recordUsages, listSkills } from "./storage";
+import { bumpVersion, normalizeSettings, defaultSettings, DEFAULT_SOURCES, PROTECTED_SOURCES, recordDownloads, recordUsages, backfillUsageFromHistory, listSkills } from "./storage";
 
 vi.mock("@dynatrace-sdk/client-document", () => ({
   documentsClient: {
@@ -179,6 +179,65 @@ describe("recordUsages (prompt-save adoption KPI)", () => {
     await recordUsages([]);
     expect(documentsClient.listDocuments).not.toHaveBeenCalled();
     expect(documentsClient.updateDocumentContent).not.toHaveBeenCalled();
+  });
+});
+
+describe("backfillUsageFromHistory", () => {
+  function wireBlobs(byName: Record<string, { docId: string; content: unknown } | null>) {
+    vi.mocked(documentsClient.listDocuments).mockImplementation(async (params: unknown) => {
+      const filter = (params as { filter?: string }).filter ?? "";
+      for (const [name, blob] of Object.entries(byName)) {
+        if (blob && filter.includes(`name == '${name}'`)) {
+          return { documents: [mockBlobDoc(blob.docId, name)] } as never;
+        }
+      }
+      return { documents: [] } as never;
+    });
+    vi.mocked(documentsClient.downloadDocumentContent).mockImplementation(async (params: unknown) => {
+      const id = (params as { id: string }).id;
+      const blob = Object.values(byName).find((b) => b && b.docId === id);
+      return new Blob([JSON.stringify(blob ? blob.content : null)]) as never;
+    });
+    vi.mocked(documentsClient.updateDocumentContent).mockResolvedValue(undefined as never);
+    vi.mocked(documentsClient.createDocument).mockResolvedValue({ id: "new" } as never);
+  }
+
+  it("seeds one usage event per historical skill reference, stamped at the prompt's createdAt", async () => {
+    wireBlobs({
+      "skill-usage-backfill": null, // marker absent → backfill runs
+      "prompts": {
+        docId: "prompts-1",
+        content: [
+          { id: "p1", name: "P1", sections: [], createdAt: "2026-01-01T00:00:00.000Z", skill_ids: ["a", "b"] },
+          { id: "p2", name: "P2", sections: [], createdAt: "2026-01-02T00:00:00.000Z", skill_ids: ["a"] },
+        ],
+      },
+      "skill-usage": { docId: "usage-1", content: [] },
+    });
+
+    const added = await backfillUsageFromHistory();
+
+    expect(added).toBe(3);
+    // The skill-usage blob is written once with the three seeded events.
+    const usageWrite = vi.mocked(documentsClient.updateDocumentContent).mock.calls[0][0] as { body: { content: Blob } };
+    const written = JSON.parse(await usageWrite.body.content.text());
+    expect(written).toEqual([
+      { skillId: "a", timestamp: "2026-01-01T00:00:00.000Z" },
+      { skillId: "b", timestamp: "2026-01-01T00:00:00.000Z" },
+      { skillId: "a", timestamp: "2026-01-02T00:00:00.000Z" },
+    ]);
+  });
+
+  it("is idempotent — does nothing once the marker is set", async () => {
+    wireBlobs({
+      "skill-usage-backfill": { docId: "marker-1", content: { done: true } },
+    });
+
+    const added = await backfillUsageFromHistory();
+
+    expect(added).toBe(0);
+    expect(documentsClient.updateDocumentContent).not.toHaveBeenCalled();
+    expect(documentsClient.createDocument).not.toHaveBeenCalled();
   });
 });
 
