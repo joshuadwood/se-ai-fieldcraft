@@ -6,7 +6,7 @@ vi.mock("@dynatrace-sdk/app-utils", () => ({
   functions: { call: vi.fn() },
 }));
 
-const config = { apiKey: "key", model: "model" };
+const config = { model: "model" };
 
 beforeEach(() => {
   vi.mocked(functions.call).mockReset();
@@ -22,7 +22,7 @@ describe("enrichContextTriggers", () => {
     const result = await enrichContextTriggers("skill content", config);
     expect(result).toEqual(["trigger a", "trigger b"]);
     expect(functions.call).toHaveBeenCalledWith("enrich-skill", {
-      data: { type: "context_triggers", content: "skill content", existingNames: [], apiKey: "key", model: "model" },
+      data: { type: "context_triggers", content: "skill content", existingNames: [], model: "model" },
     });
   });
 });
@@ -39,7 +39,7 @@ describe("enrichDependsOn", () => {
     const result = await enrichDependsOn("content", ["Alpha", "Beta"], config);
     expect(result).toEqual(["Alpha"]);
     expect(functions.call).toHaveBeenCalledWith("enrich-skill", {
-      data: { type: "depends_on", content: "content", existingNames: ["Alpha", "Beta"], apiKey: "key", model: "model" },
+      data: { type: "depends_on", content: "content", existingNames: ["Alpha", "Beta"], model: "model" },
     });
   });
 });

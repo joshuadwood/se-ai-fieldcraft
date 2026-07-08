@@ -1,7 +1,8 @@
 import { functions } from "@dynatrace-sdk/app-utils";
 
+// The Anthropic key is no longer sent from the browser — App Functions read it
+// server-side from the credentials document. Only the (non-secret) model is passed.
 export interface EnrichConfig {
-  apiKey: string;
   model: string;
 }
 
@@ -21,7 +22,7 @@ async function callEnrichFunction(
 ): Promise<string[]> {
   try {
     const response = await functions.call("enrich-skill", {
-      data: { type, content, existingNames, apiKey: config.apiKey, model: config.model },
+      data: { type, content, existingNames, model: config.model },
     });
     return response.json() as Promise<string[]>;
   } catch (err: unknown) {
@@ -64,7 +65,7 @@ export async function recommendSkills(
 ): Promise<SkillRecommendation[]> {
   try {
     const response = await functions.call("recommend-skills", {
-      data: { tasksContent, skills, apiKey: config.apiKey, model: config.model },
+      data: { tasksContent, skills, model: config.model },
     });
     return response.json() as Promise<SkillRecommendation[]>;
   } catch (err: unknown) {

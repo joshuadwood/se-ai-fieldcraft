@@ -145,6 +145,12 @@ const DOC_NAME_SETTINGS = "settings";
 const DOC_NAME_GRAPH_EDGES = "graph-edges";
 const DOC_NAME_GRAPH_CLUSTERS = "graph-clusters";
 const DOC_NAME_COOCCURRENCE = "cooccurrence-matrix";
+const DOC_NAME_ANTHROPIC = "anthropic-credentials";
+
+// Blob documents that hold secrets (DT platform token lives in settings; the
+// Anthropic key in its own blob). These must NEVER be shared tenant-wide — bulk
+// visibility operations always skip them and force them private.
+const SENSITIVE_DOC_NAMES: ReadonlySet<string> = new Set([DOC_NAME_SETTINGS, DOC_NAME_ANTHROPIC]);
 
 function escapeFilterValue(value: string): string {
   return value.replace(/'/g, "''");
@@ -458,7 +464,23 @@ export async function setAllDocumentsVisibility(
   onProgress?: (done: number, total: number) => void
 ): Promise<number> {
   const allDocs = await listAllAccessibleDocuments();
-  const targets = allDocs.filter((d) => d.type === type);
+  // Never expose secret-bearing documents (DT platform token in settings, the
+  // Anthropic key) — skip them entirely so a bulk "make public" can't leak them,
+  // and force any that are already public back to private (remediates a prior leak).
+  for (const doc of allDocs) {
+    if (SENSITIVE_DOC_NAMES.has(doc.name) && doc.isPrivate === false) {
+      try {
+        await documentsClient.updateDocument({
+          id: doc.id,
+          optimisticLockingVersion: doc.version,
+          body: { isPrivate: true },
+        });
+      } catch (e) {
+        console.warn(`[storage] setAllDocumentsVisibility: re-privatize failed for ${doc.id}:`, e);
+      }
+    }
+  }
+  const targets = allDocs.filter((d) => d.type === type && !SENSITIVE_DOC_NAMES.has(d.name));
   let done = 0;
   for (const doc of targets) {
     try {
@@ -585,7 +607,8 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
 // ── Anthropic credentials (dedicated doc, separate from settings) ─────────────
 // Stored apart from the settings blob to provide logical credential isolation.
 // The DT Document API enforces the same platform access controls.
-const DOC_NAME_ANTHROPIC = "anthropic-credentials";
+// DOC_NAME_ANTHROPIC is declared with the other doc-name constants above so the
+// sensitive-doc denylist can reference it.
 
 export async function loadAnthropicKey(): Promise<string | null> {
   try {

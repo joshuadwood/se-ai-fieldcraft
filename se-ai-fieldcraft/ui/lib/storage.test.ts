@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { documentsClient } from "@dynatrace-sdk/client-document";
-import { bumpVersion, normalizeSettings, defaultSettings, DEFAULT_SOURCES, PROTECTED_SOURCES, recordDownloads, recordUsages, backfillUsageFromHistory, listSkills } from "./storage";
+import { bumpVersion, normalizeSettings, defaultSettings, DEFAULT_SOURCES, PROTECTED_SOURCES, recordDownloads, recordUsages, backfillUsageFromHistory, setAllDocumentsVisibility, listSkills } from "./storage";
 
 vi.mock("@dynatrace-sdk/client-document", () => ({
   documentsClient: {
@@ -128,6 +128,7 @@ function mockBlobDoc(id: string, name: string) {
 beforeEach(() => {
   vi.mocked(documentsClient.listDocuments).mockReset();
   vi.mocked(documentsClient.createDocument).mockReset();
+  vi.mocked(documentsClient.updateDocument).mockReset();
   vi.mocked(documentsClient.updateDocumentContent).mockReset();
   vi.mocked(documentsClient.deleteDocument).mockReset();
   vi.mocked(documentsClient.downloadDocumentContent).mockReset();
@@ -238,6 +239,32 @@ describe("backfillUsageFromHistory", () => {
     expect(added).toBe(0);
     expect(documentsClient.updateDocumentContent).not.toHaveBeenCalled();
     expect(documentsClient.createDocument).not.toHaveBeenCalled();
+  });
+});
+
+describe("setAllDocumentsVisibility (secret protection)", () => {
+  it("never exposes settings or anthropic-credentials, and re-privatizes an already-leaked secret", async () => {
+    const docs = [
+      { id: "skill-1", name: "some-skill", type: "se-ai-fieldcraft-skill", version: "v1", isPrivate: true },
+      { id: "settings-1", name: "settings", type: "se-ai-fieldcraft", version: "v1", isPrivate: false }, // prior leak
+      { id: "key-1", name: "anthropic-credentials", type: "se-ai-fieldcraft", version: "v1", isPrivate: true },
+      { id: "prompts-1", name: "prompts", type: "se-ai-fieldcraft", version: "v1", isPrivate: true },
+    ];
+    vi.mocked(documentsClient.listDocuments).mockResolvedValue({ documents: docs, nextPageKey: undefined } as never);
+    vi.mocked(documentsClient.updateDocument).mockResolvedValue(undefined as never);
+
+    const count = await setAllDocumentsVisibility("se-ai-fieldcraft", true);
+
+    const calls = vi.mocked(documentsClient.updateDocument).mock.calls.map((c) => c[0] as { id: string; body: { isPrivate: boolean } });
+    // Only the non-sensitive blob (prompts) is toggled public.
+    expect(count).toBe(1);
+    expect(calls).toContainEqual({ id: "prompts-1", optimisticLockingVersion: "v1", body: { isPrivate: false } });
+    // The already-public settings doc is forced back to private.
+    expect(calls).toContainEqual({ id: "settings-1", optimisticLockingVersion: "v1", body: { isPrivate: true } });
+    // Secrets are never made public.
+    expect(calls.some((c) => (c.id === "settings-1" || c.id === "key-1") && c.body.isPrivate === false)).toBe(false);
+    // The private key doc is left untouched.
+    expect(calls.some((c) => c.id === "key-1")).toBe(false);
   });
 });
 

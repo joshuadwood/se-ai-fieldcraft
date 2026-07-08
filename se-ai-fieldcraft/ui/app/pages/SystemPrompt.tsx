@@ -1268,7 +1268,6 @@ export const SystemPromptPage = () => {
         setSkillsLoaded(true);
       }
       const config: EnrichConfig = {
-        apiKey: anthropicKey,
         model: settings?.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL,
       };
       const results = await recommendSkills(

@@ -1447,7 +1447,6 @@ export const SkillsPage = () => {
           // Always enrich if a key is available
           if (anthropicKey) {
             const enrichConfig: EnrichConfig = {
-              apiKey: anthropicKey,
               model: settings?.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL,
             };
             try {
@@ -1619,7 +1618,6 @@ export const SkillsPage = () => {
     setEnrichProgress([0, toEnrich.length]);
 
     const enrichConfig: EnrichConfig = {
-      apiKey: anthropicKey,
       model: settings?.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL,
     };
     const allNames = skills.map((s) => s.name);

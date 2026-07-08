@@ -1,10 +1,11 @@
+import { callAnthropicText } from "./_shared/anthropic";
+
 type EnrichType = "context_triggers" | "depends_on";
 
 type EnrichPayload = {
   type: EnrichType;
   content: string;
   existingNames?: string[];
-  apiKey: string;
   model: string;
 };
 
@@ -29,32 +30,24 @@ export function parseJsonArray(text: string): string[] {
   }
 }
 
+// Validates the untrusted client payload before use. Returns null when invalid.
+export function validatePayload(payload: unknown): EnrichPayload | null {
+  if (!payload || typeof payload !== "object") return null;
+  const p = payload as Record<string, unknown>;
+  if (p.type !== "context_triggers" && p.type !== "depends_on") return null;
+  if (typeof p.content !== "string" || p.content.length === 0) return null;
+  if (typeof p.model !== "string" || p.model.length === 0) return null;
+  const existingNames = Array.isArray(p.existingNames)
+    ? p.existingNames.filter((n): n is string => typeof n === "string")
+    : [];
+  return { type: p.type, content: p.content, model: p.model, existingNames };
+}
+
 export default async function (payload: unknown = undefined): Promise<string[]> {
-  const p = payload as EnrichPayload;
+  const p = validatePayload(payload);
+  if (!p) throw new Error("Invalid request payload");
 
-  const resp = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "x-api-key": p.apiKey,
-      "anthropic-version": "2023-06-01",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      model: p.model,
-      max_tokens: 512,
-      messages: [{ role: "user", content: buildPrompt(p) }],
-    }),
-  });
-
-  if (!resp.ok) {
-    const err = await resp.text();
-    throw new Error(`Anthropic API error ${resp.status}: ${err.slice(0, 200)}`);
-  }
-
-  const data = (await resp.json()) as {
-    content: Array<{ type: string; text: string }>;
-  };
-  const text = data.content.find((c) => c.type === "text")?.text ?? "";
+  const text = await callAnthropicText(p.model, buildPrompt(p), 512);
   const result = parseJsonArray(text);
 
   if (p.type === "context_triggers") {

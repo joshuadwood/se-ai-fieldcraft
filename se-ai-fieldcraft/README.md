@@ -2,7 +2,7 @@
 
 A Dynatrace **Strato** app for building a library of AI **skills** and **system prompts**. It catalogs Claude `SKILL.md` files, enriches them with AI‑computed context triggers and dependencies, visualizes how they relate to one another as a topology graph, and composes downloadable `CLAUDE.md` system prompts from reusable sections. All data is persisted on the Dynatrace platform via the Document API.
 
-**Current version:** `v0.27.14`
+**Current version:** `v0.27.15`
 **App ID:** `my.se.ai.fieldcraft` · **Environment:** `https://qof78400.apps.dynatrace.com/`
 
 > ⚠️ **Disclaimer:** field developed, not supported by Dynatrace. Use at your own risk.
@@ -31,7 +31,7 @@ A Dynatrace **Strato** app for building a library of AI **skills** and **system 
 
 ## Overview
 
-SE AI Fieldcraft turns a scattered collection of Claude skills into a managed, searchable, versioned library, and makes it easy to author the `CLAUDE.md` system prompts that put those skills to work. It runs entirely on Dynatrace AppEngine — the UI is TypeScript/React on the Strato design system, persistence is the Document API, and all outbound AI calls run server‑side in App Functions so no API key ever touches the browser.
+SE AI Fieldcraft turns a scattered collection of Claude skills into a managed, searchable, versioned library, and makes it easy to author the `CLAUDE.md` system prompts that put those skills to work. It runs entirely on Dynatrace AppEngine — the UI is TypeScript/React on the Strato design system, persistence is the Document API, and all outbound AI calls run server‑side in App Functions. The Anthropic key is entered once in Settings and stored in its own document; the App Functions read it server‑side, so it is never sent from the browser on enrichment or recommendation calls.
 
 Five areas, each a top‑nav tab:
 
@@ -108,7 +108,7 @@ Organized into a left rail with a sticky save bar (unsaved‑change tracking per
 - **API reference** — per‑endpoint docs with curl/TypeScript/Python snippets, the skill JSON schema, and an **OpenAPI spec** download.
 - **Source categories** — manage sources, per‑source filesystem paths, and see skill counts; built‑in sources are protected.
 - **Skill categories** / **Skill platforms** — manage the taxonomies used in cards and filters.
-- **Document visibility** — set the default for new uploads and bulk make‑all‑public / make‑all‑private.
+- **Document visibility** — set the default for new uploads and bulk make‑all‑public / make‑all‑private. Secret‑bearing documents (the `settings` blob holding the DT platform token, and the Anthropic key) are always excluded from bulk‑public and forced private, so sharing the catalog can never leak credentials.
 - **Upload defaults** — default source pre‑selected in the upload dialog.
 - **Topology** — PMI threshold, traversal depth, auto‑recompute cadence, and show‑isolated‑nodes.
 
