@@ -10,6 +10,7 @@ import {
   loadPromptsVisibility,
   loadSettings,
   savePromptDraft,
+  recordUsages,
   savePrompts,
   saveSettings,
   setPromptsVisibility,
@@ -1132,6 +1133,7 @@ export const SystemPromptPage = () => {
     try {
       await savePrompts(updated);
       setHistory(updated);
+      await recordUsages(skill_ids);
       await clearPromptDraft();
       setError(null);
     } catch (e) {

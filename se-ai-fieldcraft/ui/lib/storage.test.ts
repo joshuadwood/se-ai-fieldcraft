@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { documentsClient } from "@dynatrace-sdk/client-document";
-import { bumpVersion, normalizeSettings, defaultSettings, DEFAULT_SOURCES, PROTECTED_SOURCES, recordDownloads, listSkills } from "./storage";
+import { bumpVersion, normalizeSettings, defaultSettings, DEFAULT_SOURCES, PROTECTED_SOURCES, recordDownloads, recordUsages, listSkills } from "./storage";
 
 vi.mock("@dynatrace-sdk/client-document", () => ({
   documentsClient: {
@@ -153,6 +153,30 @@ describe("recordDownloads (batching)", () => {
 
   it("does nothing when given an empty list of skill IDs", async () => {
     await recordDownloads([]);
+    expect(documentsClient.listDocuments).not.toHaveBeenCalled();
+    expect(documentsClient.updateDocumentContent).not.toHaveBeenCalled();
+  });
+});
+
+describe("recordUsages (prompt-save adoption KPI)", () => {
+  it("appends one usage event per skill to the skill-usage blob in a single write", async () => {
+    vi.mocked(documentsClient.listDocuments).mockResolvedValue({
+      documents: [mockBlobDoc("usage-1", "skill-usage")],
+    } as never);
+    vi.mocked(documentsClient.downloadDocumentContent).mockResolvedValue(new Blob([JSON.stringify([])]) as never);
+    vi.mocked(documentsClient.updateDocumentContent).mockResolvedValue(undefined as never);
+
+    await recordUsages(["a", "b", "c"]);
+
+    expect(documentsClient.updateDocumentContent).toHaveBeenCalledTimes(1);
+    const call = vi.mocked(documentsClient.updateDocumentContent).mock.calls[0][0] as { body: { content: Blob } };
+    const written = JSON.parse(await call.body.content.text());
+    expect(written).toHaveLength(3);
+    expect(written.map((e: { skillId: string }) => e.skillId)).toEqual(["a", "b", "c"]);
+  });
+
+  it("does nothing when no skills are referenced in the prompt", async () => {
+    await recordUsages([]);
     expect(documentsClient.listDocuments).not.toHaveBeenCalled();
     expect(documentsClient.updateDocumentContent).not.toHaveBeenCalled();
   });

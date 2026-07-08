@@ -2,7 +2,7 @@
 
 A Dynatrace **Strato** app for building a library of AI **skills** and **system prompts**. It catalogs Claude `SKILL.md` files, enriches them with AI‑computed context triggers and dependencies, visualizes how they relate to one another as a topology graph, and composes downloadable `CLAUDE.md` system prompts from reusable sections. All data is persisted on the Dynatrace platform via the Document API.
 
-**Current version:** `v0.27.12`
+**Current version:** `v0.27.13`
 **App ID:** `my.se.ai.fieldcraft` · **Environment:** `https://qof78400.apps.dynatrace.com/`
 
 > ⚠️ **Disclaimer:** field developed, not supported by Dynatrace. Use at your own risk.
@@ -75,6 +75,7 @@ Configure sources, categories, platforms, DT platform & Anthropic credentials, d
 - **References** — files from a skill's `references/` subdirectory are imported and shown.
 - **Download** — per‑skill ZIP (`SKILL.md` + generated `README.md` + `references/`) or **Download All** as a dated catalog ZIP, with a progress bar.
 - **Download tracking** — per‑skill 14‑day download sparklines and a total‑downloads stat.
+- **Usage tracking** — every skill referenced in a prompt saved to history increments that skill's usage count; surfaced as a per‑card 14‑day "used in prompts" sparkline and a total prompt‑uses stat, the adoption counterpart to downloads.
 - **Filtering** — by source, category, platform, tool target, dependency, time range, token weight (slider), staleness, and favorites; plus full‑text search.
 - **Per‑card actions** — pin/favorite, toggle visibility (Private ↔ Shared with tenant), inline category edit, view, delete, and clickable `depends_on` links that scroll to the target card.
 - **Grid / list** view toggle, responsive down to a mobile filter drawer.

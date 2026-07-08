@@ -9,6 +9,7 @@ import {
   loadAnthropicKey,
   loadDownloadEvents,
   loadSettings,
+  loadUsageEvents,
   patchSkill,
   saveSkill,
   setSkillVisibility,
@@ -16,6 +17,7 @@ import {
   type DownloadEvent,
   type Skill,
   type SkillReference,
+  type UsageEvent,
 } from "../../lib/storage";
 import {
   DEFAULT_ANTHROPIC_MODEL,
@@ -64,7 +66,7 @@ function sparkPath(values: number[], w: number, h: number, pad = 2): string {
     .join(" ");
 }
 
-function downloadsToBuckets(events: DownloadEvent[], days = 14): number[] {
+function eventsToBuckets(events: { timestamp: string }[], days = 14): number[] {
   const now = Date.now();
   const buckets = Array<number>(days).fill(0);
   for (const e of events) {
@@ -96,8 +98,22 @@ function uploadsToBuckets(skills: Skill[], days = 14): number[] {
   return buckets;
 }
 
-// ── Per-card sparkline (14d downloads) ────────────────────────────────────────
-function CardSparkline({ values, total, isNew }: { values: number[]; total: number; isNew: boolean }) {
+// ── Per-card sparkline (14d downloads / prompt uses) ──────────────────────────
+function CardSparkline({
+  values,
+  total,
+  isNew,
+  label = "Downloads · 14d",
+  noun = "download",
+  color = "#BEDF2A",
+}: {
+  values: number[];
+  total: number;
+  isNew: boolean;
+  label?: string;
+  noun?: string;
+  color?: string;
+}) {
   const W = 180, H = 36;
   const path = sparkPath(values, W, H);
   const max = Math.max(...values, 1);
@@ -109,7 +125,7 @@ function CardSparkline({ values, total, isNew }: { values: number[]; total: numb
     <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0 2px", borderTop: "1px solid var(--border-soft)" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 2, flexShrink: 0 }}>
         <span style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--fg-mute)" }}>
-          Downloads · 14d
+          {label}
         </span>
         {total === 0 && isNew ? (
           <span style={{
@@ -137,7 +153,7 @@ function CardSparkline({ values, total, isNew }: { values: number[]; total: numb
       <div style={{ position: "relative", flex: 1, height: H, marginLeft: "auto" }}>
         {total > 0 && (
           <span
-            title={`Peak: ${max} download${max === 1 ? "" : "s"} in a day`}
+            title={`Peak: ${max} ${noun}${max === 1 ? "" : "s"} in a day`}
             style={{
               position: "absolute",
               top: 0,
@@ -155,15 +171,15 @@ function CardSparkline({ values, total, isNew }: { values: number[]; total: numb
         <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: H }} preserveAspectRatio="none">
           <defs>
             <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor="#BEDF2A" stopOpacity="0.35" />
-              <stop offset="100%" stopColor="#BEDF2A" stopOpacity="0" />
+              <stop offset="0%" stopColor={color} stopOpacity="0.35" />
+              <stop offset="100%" stopColor={color} stopOpacity="0" />
             </linearGradient>
           </defs>
           {total > 0 && (
             <>
               <path d={`${path} L ${W - 2} ${H} L 2 ${H} Z`} fill={`url(#${gradId})`} />
-              <path d={path} fill="none" stroke="#BEDF2A" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-              <circle cx={W - 2} cy={lastY} r="2.5" fill="#BEDF2A" />
+              <path d={path} fill="none" stroke={color} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              <circle cx={W - 2} cy={lastY} r="2.5" fill={color} />
             </>
           )}
         </svg>
@@ -645,6 +661,7 @@ function AddFilterChip({
 function SkillCard({
   skill,
   downloadEvents,
+  usageEvents,
   viewMode,
   categoryColor,
   categories,
@@ -662,6 +679,7 @@ function SkillCard({
 }: {
   skill: Skill;
   downloadEvents: DownloadEvent[];
+  usageEvents: UsageEvent[];
   viewMode: "grid" | "list";
   categoryColor: string;
   categories: string[];
@@ -680,8 +698,10 @@ function SkillCard({
   const [togglingVis, setTogglingVis] = useState(false);
   const [editingCat, setEditingCat] = useState(false);
   const [editingPlatform, setEditingPlatform] = useState(false);
-  const buckets = useMemo(() => downloadsToBuckets(downloadEvents, 14), [downloadEvents]);
+  const buckets = useMemo(() => eventsToBuckets(downloadEvents, 14), [downloadEvents]);
   const totalDownloads = downloadEvents.length;
+  const usageBuckets = useMemo(() => eventsToBuckets(usageEvents, 14), [usageEvents]);
+  const totalUses = usageEvents.length;
   const isNewlyUploaded = (Date.now() - new Date(skill.uploadedAt).getTime()) < 14 * 86400000;
 
   const updated = new Date(skill.versionedAt ?? skill.uploadedAt);
@@ -1000,6 +1020,16 @@ function SkillCard({
 
         {/* Row 4 — sparkline */}
         {viewMode === "grid" && <CardSparkline values={buckets} total={totalDownloads} isNew={isNewlyUploaded} />}
+        {viewMode === "grid" && (
+          <CardSparkline
+            values={usageBuckets}
+            total={totalUses}
+            isNew={false}
+            label="Used in prompts · 14d"
+            noun="use"
+            color="#1496FF"
+          />
+        )}
 
         {/* Row 5 — footer */}
         <div
@@ -1237,6 +1267,7 @@ export const SkillsPage = () => {
   const [recursive, setRecursive] = useState(false);
   const [historySkill, setHistorySkill] = useState<Skill | null>(null);
   const [downloadEvents, setDownloadEvents] = useState<DownloadEvent[]>([]);
+  const [usageEvents, setUsageEvents] = useState<UsageEvent[]>([]);
   const [showDownloadAllConfirm, setShowDownloadAllConfirm] = useState(false);
   const [downloadingAll, setDownloadingAll] = useState(false);
   const [downloadAllProgress, setDownloadAllProgress] = useState<[number, number] | null>(null);
@@ -1286,6 +1317,7 @@ export const SkillsPage = () => {
     loadSettings().then((s) => { setSettings(s); setSource(s.defaultSource); }).catch((e) => log(`Settings load failed: ${String(e)}`));
     loadAnthropicKey().then(setAnthropicKey).catch((e) => log(`Anthropic key load failed: ${String(e)}`));
     loadDownloadEvents().then(setDownloadEvents).catch((e) => log(`Download events load failed: ${String(e)}`));
+    loadUsageEvents().then(setUsageEvents).catch((e) => log(`Usage events load failed: ${String(e)}`));
     refresh();
   }, [refresh, log]);
 
@@ -1756,6 +1788,11 @@ export const SkillsPage = () => {
     const last = downloadEvents.reduce((a, b) => new Date(a.timestamp) > new Date(b.timestamp) ? a : b);
     return new Date(last.timestamp);
   }, [downloadEvents]);
+  const lastUse = useMemo(() => {
+    if (usageEvents.length === 0) return null;
+    const last = usageEvents.reduce((a, b) => new Date(a.timestamp) > new Date(b.timestamp) ? a : b);
+    return new Date(last.timestamp);
+  }, [usageEvents]);
 
   const onListAllDocs = useCallback(async () => {
     try {
@@ -2084,6 +2121,13 @@ export const SkillsPage = () => {
           </div>
         </div>
         <div style={statStyle}>
+          <div style={statLabelStyle}>Prompt uses</div>
+          <div style={statNumStyle}>{usageEvents.length}</div>
+          <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: "auto" }}>
+            {lastUse ? `Last: ${lastUse.toLocaleDateString()}` : "None yet"}
+          </div>
+        </div>
+        <div style={statStyle}>
           <div style={statLabelStyle}>Uploads · 14 days</div>
           <StatUploadsSparkline values={uploadBuckets} />
         </div>
@@ -2216,6 +2260,7 @@ export const SkillsPage = () => {
               skill={skill}
               viewMode={effectiveViewMode}
               downloadEvents={downloadEvents.filter((e) => e.skillId === skill.id)}
+              usageEvents={usageEvents.filter((e) => e.skillId === skill.id)}
               categoryColor={categoryColorMap.get(skill.category ?? "Uncategorized") ?? "var(--fg-mute)"}
               categories={allCategoryNames}
               platforms={allPlatforms}

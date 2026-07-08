@@ -630,6 +630,32 @@ export async function recordDownloads(skillIds: string[]): Promise<void> {
   await writeBlob(DOC_NAME_DOWNLOADS, events);
 }
 
+// ── Usage events (singleton blob) ────────────────────────────────────────────
+// A "usage" is recorded for every skill referenced in a prompt that is saved to
+// history — the adoption counterpart to downloads.
+export interface UsageEvent {
+  skillId: string;
+  timestamp: string;
+}
+
+const DOC_NAME_USAGE = "skill-usage";
+
+export async function loadUsageEvents(): Promise<UsageEvent[]> {
+  try {
+    return await readBlob<UsageEvent[]>(DOC_NAME_USAGE, []);
+  } catch {
+    return [];
+  }
+}
+
+export async function recordUsages(skillIds: string[]): Promise<void> {
+  if (skillIds.length === 0) return;
+  const events = await loadUsageEvents();
+  const ts = new Date().toISOString();
+  for (const skillId of skillIds) events.push({ skillId, timestamp: ts });
+  await writeBlob(DOC_NAME_USAGE, events);
+}
+
 // ── Graph data (singleton blobs) ──────────────────────────────────────────────
 export interface StoredGraphEdge {
   source_id: string;
