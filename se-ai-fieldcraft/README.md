@@ -2,7 +2,7 @@
 
 A Dynatrace **Strato** app for building a library of AI **skills** and **system prompts**. It catalogs Claude `SKILL.md` files, enriches them with AI‑computed context triggers and dependencies, visualizes how they relate to one another as a topology graph, and composes downloadable `CLAUDE.md` system prompts from reusable sections. All data is persisted on the Dynatrace platform via the Document API.
 
-**Current version:** `v0.27.16`
+**Current version:** `v0.27.17`
 **App ID:** `my.se.ai.fieldcraft` · **Environment:** `https://qof78400.apps.dynatrace.com/`
 
 > ⚠️ **Disclaimer:** field developed, not supported by Dynatrace. Use at your own risk.
@@ -41,7 +41,7 @@ Five areas, each a top‑nav tab:
 | **System Prompt** | Compose `CLAUDE.md` from reorderable sections; reference skills inline; save history |
 | **Topology** | Interactive graph of how skills co‑occur, depend on, and reference each other |
 | **Settings** | Sources, categories, platforms, API credentials, visibility, and graph tuning |
-| **About** | App metadata (version, author, description) |
+| **About** | App metadata (version, author, description) and the Document API permissions the app requires |
 
 ---
 

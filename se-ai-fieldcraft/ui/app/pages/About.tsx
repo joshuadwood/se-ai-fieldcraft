@@ -20,6 +20,14 @@ const FIELDS: { label: string; value: React.ReactNode }[] = [
   },
 ];
 
+// Mirrors the scopes declared in app.config.json — kept in sync manually since
+// app config isn't available to the UI bundle at runtime.
+const PERMISSIONS: { scope: string; reason: string }[] = [
+  { scope: "document:documents:read", reason: "Read persisted skills and prompt history" },
+  { scope: "document:documents:write", reason: "Persist uploaded skills and saved prompts" },
+  { scope: "document:documents:delete", reason: "Remove skills and prompts on user action" },
+];
+
 export const AboutPage = () => {
   return (
     <div
@@ -68,6 +76,37 @@ export const AboutPage = () => {
               <span style={{ fontSize: 14, color: "var(--fg)", lineHeight: 1.5 }}>{f.value}</span>
             </React.Fragment>
           ))}
+        </div>
+
+        {/* Permissions */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 12, paddingTop: 4, borderTop: "1px solid var(--border-soft)" }}>
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              letterSpacing: "0.12em",
+              textTransform: "uppercase",
+              color: "var(--fg-mute)",
+            }}
+          >
+            Permissions required
+          </span>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {PERMISSIONS.map((p) => (
+              <div key={p.scope} style={{ display: "grid", gridTemplateColumns: "220px 1fr", columnGap: 24, rowGap: 2, alignItems: "baseline" }}>
+                <code
+                  style={{
+                    fontFamily: "'IBM Plex Mono', ui-monospace, monospace",
+                    fontSize: 13,
+                    color: "var(--dt-lime)",
+                  }}
+                >
+                  {p.scope}
+                </code>
+                <span style={{ fontSize: 13, color: "var(--fg-2)" }}>{p.reason}</span>
+              </div>
+            ))}
+          </div>
         </div>
 
         {/* Disclaimer */}
