@@ -9,7 +9,7 @@ const NAV_ITEMS = [
   { to: "/about", label: "About" },
 ];
 
-export const APP_VERSION = "v0.27.15";
+export const APP_VERSION = "v0.27.16";
 
 interface HeaderProps {
   right?: React.ReactNode;

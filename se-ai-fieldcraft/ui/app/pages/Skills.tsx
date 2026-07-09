@@ -190,6 +190,32 @@ function CardSparkline({
 }
 
 // ── Stat strip sparkline (uploads · 14d) ──────────────────────────────────────
+// ── Compact inline sparkline for stat tiles that headline a number ────────────
+// (Downloads, Prompt uses) — sits next to the big number rather than replacing it.
+function MiniSparkChart({ values, color }: { values: number[]; color: string }) {
+  const gradId = useMemo(() => `ms${Math.random().toString(36).slice(2, 8)}`, []);
+  if (!values.some((v) => v > 0)) return null;
+  const W = 80, H = 28, pad = 2;
+  const path = sparkPath(values, W, H, pad);
+  const max = Math.max(...values, 1);
+  const min = Math.min(...values, 0);
+  const range = max - min || 1;
+  const lastY = pad + (H - pad * 2) * (1 - (values[values.length - 1] - min) / range);
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: 80, height: H, flexShrink: 0, marginBottom: 4 }} preserveAspectRatio="none">
+      <defs>
+        <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.35" />
+          <stop offset="100%" stopColor={color} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={`${path} L ${W - pad} ${H} L ${pad} ${H} Z`} fill={`url(#${gradId})`} />
+      <path d={path} fill="none" stroke={color} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx={W - pad} cy={lastY} r="2" fill={color} />
+    </svg>
+  );
+}
+
 function StatUploadsSparkline({ values }: { values: number[] }) {
   if (values.every((v) => v === 0)) {
     return <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: "auto" }}>No uploads yet</div>;
@@ -1783,6 +1809,8 @@ export const SkillsPage = () => {
 
   // Stat strip data
   const uploadBuckets = useMemo(() => uploadsToBuckets(skills, 14), [skills]);
+  const downloadBuckets = useMemo(() => eventsToBuckets(downloadEvents, 14), [downloadEvents]);
+  const usageBuckets = useMemo(() => eventsToBuckets(usageEvents, 14), [usageEvents]);
   const skillsThisWeek = useMemo(() => {
     const cutoff = Date.now() - 7 * 86400000;
     return skills.filter((s) => new Date(s.uploadedAt).getTime() >= cutoff).length;
@@ -2094,7 +2122,7 @@ export const SkillsPage = () => {
         style={{
           padding: isMobile ? "0 16px 20px" : "0 36px 28px",
           display: "grid",
-          gridTemplateColumns: isMobile ? "1fr" : "1.1fr 1.1fr 1.1fr 1.6fr 2fr",
+          gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr 1.3fr 1.3fr 1.6fr 2fr",
           gap: isMobile ? 10 : 16,
         }}
       >
@@ -2119,14 +2147,20 @@ export const SkillsPage = () => {
         </div>
         <div style={statStyle}>
           <div style={statLabelStyle}>Downloads</div>
-          <div style={statNumStyle}>{downloadEvents.length}</div>
+          <div style={{ display: "flex", alignItems: "flex-end", gap: 10 }}>
+            <div style={statNumStyle}>{downloadEvents.length}</div>
+            <MiniSparkChart values={downloadBuckets} color="#BEDF2A" />
+          </div>
           <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: "auto" }}>
             {lastDownload ? `Last: ${lastDownload.toLocaleDateString()}` : "None yet"}
           </div>
         </div>
         <div style={statStyle}>
           <div style={statLabelStyle}>Prompt uses</div>
-          <div style={statNumStyle}>{usageEvents.length}</div>
+          <div style={{ display: "flex", alignItems: "flex-end", gap: 10 }}>
+            <div style={statNumStyle}>{usageEvents.length}</div>
+            <MiniSparkChart values={usageBuckets} color="#1496FF" />
+          </div>
           <div style={{ fontSize: 12, color: "var(--fg-3)", marginTop: "auto" }}>
             {lastUse ? `Last: ${lastUse.toLocaleDateString()}` : "None yet"}
           </div>
