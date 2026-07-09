@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { documentsClient } from "@dynatrace-sdk/client-document";
-import { bumpVersion, normalizeSettings, defaultSettings, DEFAULT_SOURCES, PROTECTED_SOURCES, recordDownloads, recordUsages, backfillUsageFromHistory, setAllDocumentsVisibility, listSkills } from "./storage";
+import { bumpVersion, normalizeSettings, defaultSettings, DEFAULT_SOURCES, DEFAULT_FEEDBACK_EMAIL, PROTECTED_SOURCES, recordDownloads, recordUsages, backfillUsageFromHistory, setAllDocumentsVisibility, listSkills } from "./storage";
 
 vi.mock("@dynatrace-sdk/client-document", () => ({
   documentsClient: {
@@ -116,6 +116,12 @@ describe("normalizeSettings", () => {
   it("defaults showIsolatedNodes to true when not a boolean", () => {
     expect(normalizeSettings({}).showIsolatedNodes).toBe(true);
     expect(normalizeSettings({ showIsolatedNodes: false }).showIsolatedNodes).toBe(false);
+  });
+
+  it("defaults feedbackEmail when missing or blank, and trims a valid one", () => {
+    expect(normalizeSettings({}).feedbackEmail).toBe(DEFAULT_FEEDBACK_EMAIL);
+    expect(normalizeSettings({ feedbackEmail: "   " }).feedbackEmail).toBe(DEFAULT_FEEDBACK_EMAIL);
+    expect(normalizeSettings({ feedbackEmail: "  team@example.com  " }).feedbackEmail).toBe("team@example.com");
   });
 });
 

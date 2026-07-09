@@ -82,6 +82,7 @@ export interface AppSettings {
   autoRecomputeEvery?: number;
   showIsolatedNodes?: boolean;
   promptsSinceLastRecompute?: number;
+  feedbackEmail?: string;
 }
 
 export const PROTECTED_SOURCES = ["Claude Code", "Claude Chat", "Claude Cowork"] as const;
@@ -95,8 +96,10 @@ export const DEFAULT_SOURCES: string[] = [
   "Other",
 ];
 
+export const DEFAULT_FEEDBACK_EMAIL = "josh.wood@dynatrace.com";
+
 export function defaultSettings(): AppSettings {
-  return { defaultSource: "Claude Code", sources: [...DEFAULT_SOURCES] };
+  return { defaultSource: "Claude Code", sources: [...DEFAULT_SOURCES], feedbackEmail: DEFAULT_FEEDBACK_EMAIL };
 }
 
 export function normalizeSettings(settings: Partial<AppSettings> | null | undefined): AppSettings {
@@ -133,6 +136,9 @@ export function normalizeSettings(settings: Partial<AppSettings> | null | undefi
     autoRecomputeEvery: typeof settings.autoRecomputeEvery === "number" ? settings.autoRecomputeEvery : 5,
     showIsolatedNodes: typeof settings.showIsolatedNodes === "boolean" ? settings.showIsolatedNodes : true,
     promptsSinceLastRecompute: typeof settings.promptsSinceLastRecompute === "number" ? settings.promptsSinceLastRecompute : 0,
+    feedbackEmail: typeof settings.feedbackEmail === "string" && settings.feedbackEmail.trim()
+      ? settings.feedbackEmail.trim()
+      : DEFAULT_FEEDBACK_EMAIL,
   };
 }
 

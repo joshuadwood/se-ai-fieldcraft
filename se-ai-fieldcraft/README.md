@@ -2,7 +2,7 @@
 
 A Dynatrace **Strato** app for building a library of AI **skills** and **system prompts**. It catalogs Claude `SKILL.md` files, enriches them with AI‑computed context triggers and dependencies, visualizes how they relate to one another as a topology graph, and composes downloadable `CLAUDE.md` system prompts from reusable sections. All data is persisted on the Dynatrace platform via the Document API.
 
-**Current version:** `v0.27.17`
+**Current version:** `v0.27.18`
 **App ID:** `my.se.ai.fieldcraft` · **Environment:** `https://qof78400.apps.dynatrace.com/`
 
 > ⚠️ **Disclaimer:** field developed, not supported by Dynatrace. Use at your own risk.
@@ -33,14 +33,16 @@ A Dynatrace **Strato** app for building a library of AI **skills** and **system 
 
 SE AI Fieldcraft turns a scattered collection of Claude skills into a managed, searchable, versioned library, and makes it easy to author the `CLAUDE.md` system prompts that put those skills to work. It runs entirely on Dynatrace AppEngine — the UI is TypeScript/React on the Strato design system, persistence is the Document API, and all outbound AI calls run server‑side in App Functions. The Anthropic key is entered once in Settings and stored in its own document; the App Functions read it server‑side, so it is never sent from the browser on enrichment or recommendation calls.
 
-Five areas, each a top‑nav tab:
+Seven areas, each a top‑nav tab:
 
 | Tab | What it's for |
 |---|---|
 | **Skills** | Upload, browse, filter, enrich, version, and download the skill catalog |
 | **System Prompt** | Compose `CLAUDE.md` from reorderable sections; reference skills inline; save history |
 | **Topology** | Interactive graph of how skills co‑occur, depend on, and reference each other |
-| **Settings** | Sources, categories, platforms, API credentials, visibility, and graph tuning |
+| **Field Notes** | A quick read on what the app does, why it's useful, and its impact — for anyone new to it |
+| **Feedback** | A "Send feedback" mailto button addressed to the Settings → Feedback email (defaults to `josh.wood@dynatrace.com`) |
+| **Settings** | Sources, categories, platforms, API credentials, visibility, feedback recipient, and graph tuning |
 | **About** | App metadata (version, author, description) and the Document API permissions the app requires |
 
 ---

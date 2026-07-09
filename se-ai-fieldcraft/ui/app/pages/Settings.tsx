@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { downloadOpenApiSpec, SKILL_API_SPEC } from "../../lib/openApiSpec";
 import {
   defaultSettings,
+  DEFAULT_FEEDBACK_EMAIL,
   listSkills,
   loadAnthropicKey,
   loadSettings,
@@ -27,6 +28,7 @@ type SectionId =
   | "anthropic"
   | "watcher"
   | "api-ref"
+  | "feedback"
   | "sources"
   | "categories"
   | "platforms"
@@ -54,6 +56,7 @@ const RAIL: RailGroup[] = [
       { id: "anthropic", label: "Anthropic", color: "var(--dt-purple-soft)" },
       { id: "watcher", label: "skill_watcher", color: "var(--dt-lime)", isNew: true },
       { id: "api-ref", label: "API reference", color: "var(--dt-blue)" },
+      { id: "feedback", label: "Feedback", color: "var(--dt-lime)", isNew: true },
     ],
   },
   {
@@ -93,6 +96,7 @@ const SECTION_FIELDS: Record<SectionId, (keyof AppSettings)[]> = {
   anthropic: ["anthropicModel", "autoRecommend"], // anthropicKey handled separately
   watcher: [],
   "api-ref": [],
+  feedback: ["feedbackEmail"],
   sources: ["sources", "sourcePaths"],
   categories: ["customCategories"],
   platforms: ["customPlatforms"],
@@ -1805,6 +1809,45 @@ function SectionVisibility({
   );
 }
 
+function SectionFeedback({ draft, setDraft, saved }: { draft: Draft; setDraft: (d: Draft) => void; saved: Draft }) {
+  const email = draft.settings.feedbackEmail ?? DEFAULT_FEEDBACK_EMAIL;
+  const emailUnsaved = email !== (saved.settings.feedbackEmail ?? DEFAULT_FEEDBACK_EMAIL);
+  return (
+    <>
+      <SectionHead
+        eyebrow="App"
+        title="Feedback"
+        subtitle="Where the app's Feedback page sends bug reports and feature requests."
+      />
+      <Card>
+        <Row
+          first
+          name="Feedback email"
+          desc="The mailto: recipient used by the Feedback page's 'Send feedback' button."
+          foot={<SaveFoot unsaved={emailUnsaved} />}
+        >
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => setDraft({ ...draft, settings: { ...draft.settings, feedbackEmail: e.target.value } })}
+            placeholder={DEFAULT_FEEDBACK_EMAIL}
+            style={{
+              background: "var(--bg)",
+              border: "1px solid var(--border)",
+              borderRadius: 8,
+              color: "var(--fg)",
+              padding: "8px 12px",
+              fontSize: 13,
+              width: 320,
+              fontFamily: "inherit",
+            }}
+          />
+        </Row>
+      </Card>
+    </>
+  );
+}
+
 function SectionUpload({ draft, setDraft, saved }: { draft: Draft; setDraft: (d: Draft) => void; saved: Draft }) {
   const defaultSourceUnsaved = draft.settings.defaultSource !== saved.settings.defaultSource;
   return (
@@ -2056,6 +2099,8 @@ export const SettingsPage = () => {
         );
       case "api-ref":
         return <SectionApiReference />;
+      case "feedback":
+        return <SectionFeedback draft={draft} setDraft={setDraft} saved={saved} />;
       case "sources":
         return (
           <SectionSources

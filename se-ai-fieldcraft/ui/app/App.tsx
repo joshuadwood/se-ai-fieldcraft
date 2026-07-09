@@ -8,6 +8,8 @@ import { SystemPromptPage } from "./pages/SystemPrompt";
 import { TopologyPage } from "./pages/Topology";
 import { SettingsPage } from "./pages/Settings";
 import { AboutPage } from "./pages/About";
+import { FieldNotesPage } from "./pages/FieldNotes";
+import { FeedbackPage } from "./pages/Feedback";
 import { CommandPalette } from "./components/CommandPalette";
 
 export const App = () => {
@@ -24,6 +26,8 @@ export const App = () => {
           <Route path="/skills/:id" element={<SkillDetailsPage />} />
           <Route path="/prompt" element={<SystemPromptPage />} />
           <Route path="/topology" element={<TopologyPage />} />
+          <Route path="/field-notes" element={<FieldNotesPage />} />
+          <Route path="/feedback" element={<FeedbackPage />} />
           <Route path="/settings/:section?" element={<SettingsPage />} />
           <Route path="/about" element={<AboutPage />} />
         </Routes>
