@@ -8,7 +8,7 @@ const FIELDS: { label: string; value: React.ReactNode }[] = [
   {
     label: "Email",
     value: (
-      <a href="mailto:josh.wood@dynatrace.com" style={{ color: "var(--dt-blue)", textDecoration: "none" }}>
+      <a href="mailto:josh.wood@dynatrace.com" target="_blank" rel="noopener noreferrer" style={{ color: "var(--dt-blue)", textDecoration: "none" }}>
         josh.wood@dynatrace.com
       </a>
     ),
