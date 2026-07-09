@@ -4,7 +4,19 @@ import { Button } from "@dynatrace/strato-components/buttons";
 import { Flex } from "@dynatrace/strato-components/layouts";
 import { Heading, Text } from "@dynatrace/strato-components/typography";
 import { Markdown, ProgressBar } from "@dynatrace/strato-components/content";
-import { getSkill, listSkills, loadAnthropicKey, loadDownloadEvents, loadSettings, patchSkill, type DownloadEvent, type Skill } from "../../lib/storage";
+import {
+  getSkill,
+  listSkills,
+  loadAnthropicKey,
+  loadDownloadEvents,
+  loadSettings,
+  loadUsageEvents,
+  patchSkill,
+  recordUsages,
+  type DownloadEvent,
+  type Skill,
+  type UsageEvent,
+} from "../../lib/storage";
 import { downloadSkillZip } from "../../lib/skillDownload";
 import { computeTokenWeight, scanToolTargets } from "../../lib/skillParser";
 import { DEFAULT_ANTHROPIC_MODEL, enrichContextTriggers, enrichDependsOn } from "../../lib/anthropicEnrich";
@@ -53,6 +65,9 @@ export const SkillDetailsPage = () => {
   const [hasApiKey, setHasApiKey] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [downloadEvents, setDownloadEvents] = useState<DownloadEvent[]>([]);
+  const [usageEvents, setUsageEvents] = useState<UsageEvent[]>([]);
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!id) return;
@@ -69,7 +84,24 @@ export const SkillDetailsPage = () => {
     loadDownloadEvents()
       .then((all) => setDownloadEvents(all.filter((e) => e.skillId === id)))
       .catch(() => {});
+    loadUsageEvents()
+      .then((all) => setUsageEvents(all.filter((e) => e.skillId === id)))
+      .catch(() => {});
   }, [id]);
+
+  const handleCopySkillMd = async () => {
+    if (!skill) return;
+    setCopyError(null);
+    try {
+      await navigator.clipboard.writeText(skill.content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+      await recordUsages([skill.id]);
+      setUsageEvents((prev) => [...prev, { skillId: skill.id, timestamp: new Date().toISOString() }]);
+    } catch (e) {
+      setCopyError(`Copy failed: ${String(e)}`);
+    }
+  };
 
   const handleReenrich = async () => {
     if (!skill) return;
@@ -284,6 +316,33 @@ export const SkillDetailsPage = () => {
                 })()}
               </Flex>
             </FieldRow>
+
+            <FieldRow label="used_in_prompts">
+              <Flex alignItems="center" gap={12}>
+                <Text style={{ fontSize: 13, fontFamily: "monospace" }}>
+                  {usageEvents.length} total
+                </Text>
+                {usageEvents.length > 0 && (() => {
+                  const DAYS = 30, now = Date.now();
+                  const buckets = Array<number>(DAYS).fill(0);
+                  for (const e of usageEvents) {
+                    const di = DAYS - 1 - Math.floor((now - new Date(e.timestamp).getTime()) / 86400000);
+                    if (di >= 0 && di < DAYS) buckets[di]++;
+                  }
+                  const max = Math.max(...buckets, 1);
+                  const W = 160, H = 24;
+                  const pts = buckets.map((v, i) =>
+                    `${((i / (DAYS - 1)) * W).toFixed(1)},${(H - (v / max) * (H - 2)).toFixed(1)}`
+                  ).join(" ");
+                  return (
+                    <svg width={W} height={H}>
+                      <polygon points={`0,${H} ${pts} ${W},${H}`} fill="#9C67D722" />
+                      <polyline points={pts} fill="none" stroke="#9C67D7" strokeWidth={1.5} strokeLinejoin="round" />
+                    </svg>
+                  );
+                })()}
+              </Flex>
+            </FieldRow>
           </Panel>
 
           {(displaySkill.references?.length ?? 0) > 0 && (
@@ -344,7 +403,19 @@ export const SkillDetailsPage = () => {
           )}
 
           <Section title="Skill Content" />
-          <Panel accentColor="#73BE28">
+          <Panel
+            accentColor="#73BE28"
+            right={
+              <Flex alignItems="center" gap={8}>
+                {copyError && (
+                  <Text color="critical" style={{ fontSize: 11 }}>{copyError}</Text>
+                )}
+                <Button variant="default" onClick={handleCopySkillMd}>
+                  {copied ? "Copied ✓" : "Copy SKILL.md"}
+                </Button>
+              </Flex>
+            }
+          >
             <div
               style={{
                 background: "var(--dt-color-background-base-default)",
