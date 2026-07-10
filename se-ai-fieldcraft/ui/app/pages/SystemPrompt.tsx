@@ -28,6 +28,7 @@ import {
 import { extractSkillIdsFromSections } from "../../lib/graphCompute";
 import { STARTER_SECTIONS } from "../../lib/starterPrompt";
 import { onCommand } from "../../lib/commandBus";
+import { PromptDiffModal } from "../components/PromptDiffModal";
 
 // ── Constants / helpers ───────────────────────────────────────────────────────
 const SS_KEY = "se-ai-fieldcraft:system-prompt";
@@ -791,6 +792,7 @@ export const SystemPromptPage = () => {
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [diffPair, setDiffPair] = useState<{ current: PromptEntry; previous: PromptEntry } | null>(null);
 
   // Skills + recommendations
   const [skillsTable, setSkillsTable] = useState<Skill[]>([]);
@@ -1745,7 +1747,10 @@ export const SystemPromptPage = () => {
           <div style={{ color: "var(--fg-3)", fontSize: 13 }}>No saved prompts yet.</div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {history.map((entry) => (
+            {history.map((entry, idx) => {
+              // Previous version = the next older entry with the same name.
+              const previous = history.slice(idx + 1).find((h) => h.name === entry.name) ?? null;
+              return (
               <div
                 key={entry.id}
                 style={{
@@ -1768,6 +1773,15 @@ export const SystemPromptPage = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => setDiffPair({ current: entry, previous: previous! })}
+                    disabled={!previous}
+                    title={previous ? "Compare against the previous saved version" : "No earlier version of this prompt to compare"}
+                    style={{ ...btnGhost, padding: "5px 10px", fontSize: 11, opacity: previous ? 1 : 0.4, cursor: previous ? "pointer" : "not-allowed" }}
+                  >
+                    Diff
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => deleteFromHistory(entry.id)}
                     style={{ ...btnGhost, padding: "5px 10px", fontSize: 11, color: "var(--danger)", borderColor: "rgba(229,72,77,0.4)" }}
                   >
@@ -1775,7 +1789,8 @@ export const SystemPromptPage = () => {
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </SlideOver>
@@ -1953,6 +1968,10 @@ export const SystemPromptPage = () => {
           )}
         </div>
       </SlideOver>
+
+      {diffPair && (
+        <PromptDiffModal current={diffPair.current} previous={diffPair.previous} onClose={() => setDiffPair(null)} />
+      )}
     </div>
   );
 };

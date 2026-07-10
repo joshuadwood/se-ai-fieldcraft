@@ -1287,6 +1287,7 @@ export const SkillsPage = () => {
   const [filterStaleOnly, setFilterStaleOnly] = useState<boolean>(false);
   const [filterFavoritesOnly, setFilterFavoritesOnly] = useState<boolean>(false);
   const [filterVisibility, setFilterVisibility] = useState<string>("all");
+  const [attentionDismissed, setAttentionDismissed] = useState<boolean>(false);
   const [activeExtras, setActiveExtras] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
   const [debugLog, setDebugLog] = useState<string[]>([]);
@@ -1826,6 +1827,22 @@ export const SkillsPage = () => {
     return new Date(last.timestamp);
   }, [usageEvents]);
 
+  // Needs-attention: skills that are being used in prompts but have gone stale.
+  const ATTENTION_STALE_DAYS = 30;
+  const needsAttention = useMemo(() => {
+    const uses = new Map<string, number>();
+    for (const e of usageEvents) uses.set(e.skillId, (uses.get(e.skillId) ?? 0) + 1);
+    const now = Date.now();
+    return skills
+      .map((s) => ({
+        skill: s,
+        uses: uses.get(s.id) ?? 0,
+        days: Math.floor((now - new Date(s.versionedAt ?? s.uploadedAt).getTime()) / 86400000),
+      }))
+      .filter((x) => x.uses > 0 && x.days > ATTENTION_STALE_DAYS)
+      .sort((a, b) => b.uses - a.uses);
+  }, [skills, usageEvents]);
+
   const onListAllDocs = useCallback(async () => {
     try {
       const all = await debugListAllDocuments();
@@ -2174,6 +2191,72 @@ export const SkillsPage = () => {
           <CategoryBars skills={skills} colorMap={categoryColorMap} />
         </div>
       </div>
+
+      {/* Needs-attention strip — used-in-prompts skills that have gone stale */}
+      {needsAttention.length > 0 && !attentionDismissed && (
+        <div
+          style={{
+            margin: isMobile ? "0 16px 16px" : "0 36px 20px",
+            padding: "12px 16px",
+            background: "rgba(255, 159, 64, 0.06)",
+            border: "1px solid var(--warn)",
+            borderRadius: 10,
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
+          <span style={{ fontSize: 13, fontWeight: 600, color: "var(--warn)", flexShrink: 0 }}>
+            ⚠ {needsAttention.length} in-use skill{needsAttention.length !== 1 ? "s" : ""} may need a refresh
+          </span>
+          <span style={{ fontSize: 12, color: "var(--fg-3)", flexShrink: 0 }}>
+            Referenced in prompts but not updated in {ATTENTION_STALE_DAYS}+ days:
+          </span>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", flex: 1, minWidth: 0 }}>
+            {needsAttention.slice(0, 5).map(({ skill, uses, days }) => (
+              <Link
+                key={skill.id}
+                to={`/skills/${skill.id}`}
+                title={`${uses} prompt use${uses !== 1 ? "s" : ""} · ${days}d since update`}
+                style={{
+                  fontSize: 11,
+                  fontFamily: "ui-monospace, 'IBM Plex Mono', monospace",
+                  color: "var(--fg-2)",
+                  background: "var(--bg-1)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 4,
+                  padding: "3px 8px",
+                  textDecoration: "none",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {skill.name} <span style={{ color: "var(--warn)" }}>· {uses}×</span>
+              </Link>
+            ))}
+            {needsAttention.length > 5 && (
+              <span style={{ fontSize: 11, color: "var(--fg-3)", alignSelf: "center" }}>
+                +{needsAttention.length - 5} more
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => { setFilterStaleOnly(true); setAttentionDismissed(true); }}
+            style={{ fontSize: 11, fontWeight: 600, color: "var(--warn)", background: "transparent", border: "1px solid var(--warn)", borderRadius: 6, padding: "5px 12px", cursor: "pointer", flexShrink: 0 }}
+          >
+            Review stale
+          </button>
+          <button
+            type="button"
+            onClick={() => setAttentionDismissed(true)}
+            aria-label="Dismiss"
+            style={{ fontSize: 13, color: "var(--fg-3)", background: "transparent", border: "none", cursor: "pointer", flexShrink: 0, padding: "0 4px" }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Toolbar */}
       <div

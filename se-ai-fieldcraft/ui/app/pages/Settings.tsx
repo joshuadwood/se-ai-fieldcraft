@@ -18,7 +18,7 @@ import {
   type AppSettings,
   type BinaryAsset,
 } from "../../lib/storage";
-import { ANTHROPIC_MODELS, DEFAULT_ANTHROPIC_MODEL } from "../../lib/anthropicEnrich";
+import { ANTHROPIC_MODELS, DEFAULT_ANTHROPIC_MODEL, checkAnthropicHealth } from "../../lib/anthropicEnrich";
 import { APP_VERSION as HEADER_APP_VERSION } from "../components/Header";
 
 // ── Section model ─────────────────────────────────────────────────────────────
@@ -704,6 +704,23 @@ function SectionAnthropic({
   const keyUnsaved = draft.anthropicKey !== saved.anthropicKey;
   const modelUnsaved = (draft.settings.anthropicModel ?? "") !== (saved.settings.anthropicModel ?? "");
   const autoUnsaved = (draft.settings.autoRecommend ?? false) !== (saved.settings.autoRecommend ?? false);
+
+  const [testState, setTestState] = useState<"idle" | "testing" | "ok" | "error">("idle");
+  const [testMsg, setTestMsg] = useState<string | null>(null);
+  const runTest = async () => {
+    setTestState("testing");
+    setTestMsg(null);
+    try {
+      await checkAnthropicHealth(draft.settings.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL);
+      setTestState("ok");
+      setTestMsg("Connected — the App Function reached Anthropic with the saved key.");
+    } catch (e) {
+      setTestState("error");
+      setTestMsg(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const testColor = testState === "ok" ? "var(--dt-green)" : testState === "error" ? "var(--danger)" : "var(--fg-3)";
+
   return (
     <>
       <SectionHead
@@ -731,6 +748,26 @@ function SectionAnthropic({
             onChange={(v) => setDraft({ ...draft, settings: { ...draft.settings, anthropicModel: v } })}
             options={ANTHROPIC_MODELS.map((m) => ({ value: m.id, label: m.label }))}
           />
+        </Row>
+        <Row
+          name="Test connection"
+          desc="Runs a tiny end-to-end call through the App Function using the saved key. Save a new key before testing it."
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-start" }}>
+            <button
+              type="button"
+              onClick={() => void runTest()}
+              disabled={testState === "testing"}
+              style={{ ...primaryBtnStyle, background: "var(--dt-blue)", opacity: testState === "testing" ? 0.6 : 1 }}
+            >
+              {testState === "testing" ? "Testing…" : testState === "ok" ? "Test again" : "Test connection"}
+            </button>
+            {testMsg && (
+              <span style={{ fontSize: 12, color: testColor, maxWidth: 420, lineHeight: 1.4 }}>
+                {testState === "ok" ? "✓ " : testState === "error" ? "✕ " : ""}{testMsg}
+              </span>
+            )}
+          </div>
         </Row>
         <Row
           name="Auto-recommend skills"

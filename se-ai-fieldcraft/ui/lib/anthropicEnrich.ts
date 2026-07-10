@@ -77,3 +77,19 @@ export async function recommendSkills(
     throw err;
   }
 }
+
+// End-to-end check of the enrichment path: the App Function reads the stored
+// key server-side and makes a tiny Anthropic call. Resolves on success; throws
+// a descriptive error (missing key, invalid key, bad model) otherwise.
+export async function checkAnthropicHealth(model: string): Promise<void> {
+  try {
+    await functions.call("anthropic-health", { data: { model } });
+  } catch (err: unknown) {
+    const cause = (err as { cause?: Response }).cause;
+    if (cause instanceof Response) {
+      const body = await cause.text().catch(() => "(no body)");
+      throw new Error(`Function failed (${cause.status}): ${body.slice(0, 400)}`);
+    }
+    throw err;
+  }
+}

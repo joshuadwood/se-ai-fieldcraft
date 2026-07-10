@@ -2,7 +2,7 @@
 
 A Dynatrace **Strato** app for building a library of AI **skills** and **system prompts**. It catalogs Claude `SKILL.md` files, enriches them with AI‑computed context triggers and dependencies, visualizes how they relate to one another as a topology graph, and composes downloadable `CLAUDE.md` system prompts from reusable sections. All data is persisted on the Dynatrace platform via the Document API.
 
-**Current version:** `v0.27.20`
+**Current version:** `v0.28.0`
 **App ID:** `my.se.ai.fieldcraft` · **Environment:** `https://qof78400.apps.dynatrace.com/`
 
 > ⚠️ **Disclaimer:** field developed, not supported by Dynatrace. Use at your own risk.
@@ -78,6 +78,7 @@ Configure sources, categories, platforms, DT platform & Anthropic credentials, d
 - **Download** — per‑skill ZIP (`SKILL.md` + generated `README.md` + `references/`) or **Download All** as a dated catalog ZIP, with a progress bar.
 - **Download tracking** — per‑skill 14‑day download sparklines and a total‑downloads stat.
 - **Usage tracking** — every skill referenced in a prompt saved to history, or copied via "Copy SKILL.md" on a skill's detail page, increments that skill's usage count; surfaced as a per‑card 14‑day "used in prompts" sparkline and a total prompt‑uses stat, the adoption counterpart to downloads.
+- **Needs‑attention strip** — flags skills that are actively used in prompts but haven't been updated in 30+ days, with quick links to each and a "Review stale" shortcut; connects the usage KPI to concrete hygiene action.
 - **Filtering** — by source, category, platform, tool target, dependency, time range, token weight (slider), staleness, and favorites; plus full‑text search.
 - **Per‑card actions** — pin/favorite, toggle visibility (Private ↔ Shared with tenant), inline category edit, view, delete, and clickable `depends_on` links that scroll to the target card.
 - **Grid / list** view toggle, responsive down to a mobile filter drawer.
@@ -89,6 +90,7 @@ Configure sources, categories, platforms, DT platform & Anthropic credentials, d
 - **Skill references** — a picker (filter by source/category, multi‑select) inserts skills as markdown with their path, context triggers, references, and dependencies expanded.
 - **AI recommendations** — "Make recommendation" analyzes your **Tasks** section and suggests the top skills with a reason; optional auto‑recommend fires as you type (when enabled and an Anthropic key is set).
 - **History** — save prompts to a rolling history (up to 50), load or delete any entry, versioned `v1, v2, …`.
+- **Prompt diff** — for any saved prompt with an earlier version of the same name, a "Diff" button opens a section‑by‑section comparison (added / removed / changed) with an LCS line‑level diff of changed section content.
 - **Autosave** — debounced writes to a `prompt-draft` document, with a session‑storage fallback and a live "autosaved · <time>" status.
 - **Download** the assembled prompt as `CLAUDE.md`; toggle a rendered/raw **preview**; toggle visibility (Private ↔ Shared).
 
@@ -105,7 +107,7 @@ Organized into a left rail with a sticky save bar (unsaved‑change tracking per
 
 - **App info** — read‑only app ID, version, environment.
 - **API access** — DT platform API token (masked, show/copy).
-- **Anthropic** — API key (stored in an isolated document), model selector, and the auto‑recommend toggle.
+- **Anthropic** — API key (stored in an isolated document), model selector, a **Test connection** button (an end‑to‑end health check that reads the saved key server‑side and makes a tiny Anthropic call), and the auto‑recommend toggle.
 - **skill_watcher** — download the Linux/Windows binaries and config template for the local sync tool.
 - **API reference** — per‑endpoint docs with curl/TypeScript/Python snippets, the skill JSON schema, and an **OpenAPI spec** download.
 - **Source categories** — manage sources, per‑source filesystem paths, and see skill counts; built‑in sources are protected.
