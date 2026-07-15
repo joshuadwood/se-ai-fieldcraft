@@ -5,6 +5,7 @@ import {
   clearPromptDraft,
   listSkills,
   loadAnthropicKey,
+  loadGraphEdges,
   loadPrompts,
   loadPromptDraft,
   loadPromptsVisibility,
@@ -18,6 +19,7 @@ import {
   type PromptEntry,
   type Section as PromptSection,
   type Skill,
+  type StoredGraphEdge,
 } from "../../lib/storage";
 import {
   DEFAULT_ANTHROPIC_MODEL,
@@ -26,6 +28,7 @@ import {
   type EnrichConfig,
 } from "../../lib/anthropicEnrich";
 import { extractSkillIdsFromSections } from "../../lib/graphCompute";
+import { suggestRelatedSkills, findMissingDependencies } from "../../lib/promptCompose";
 import { STARTER_SECTIONS } from "../../lib/starterPrompt";
 import { onCommand } from "../../lib/commandBus";
 import { PromptDiffModal } from "../components/PromptDiffModal";
@@ -37,6 +40,10 @@ const AUTOSAVE_DEBOUNCE_MS = 1500;
 function uid(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
+
+// Soft budget for a system prompt's token cost — the meter fills toward this,
+// matching the 6k (warn) / 10k (danger) thresholds used on the count.
+const TOKEN_BUDGET = 10000;
 
 function approximateTokens(text: string): number {
   if (!text) return 0;
@@ -796,6 +803,8 @@ export const SystemPromptPage = () => {
 
   // Skills + recommendations
   const [skillsTable, setSkillsTable] = useState<Skill[]>([]);
+  const [graphEdges, setGraphEdges] = useState<StoredGraphEdge[]>([]);
+  const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const [skillsLoaded, setSkillsLoaded] = useState(false);
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [selectedSkillIds, setSelectedSkillIds] = useState<Set<string>>(new Set());
@@ -925,8 +934,9 @@ export const SystemPromptPage = () => {
     if (skillsLoaded || skillsLoading) return;
     setSkillsLoading(true);
     try {
-      const sk = await listSkills();
+      const [sk, edges] = await Promise.all([listSkills(), loadGraphEdges().catch(() => [])]);
       setSkillsTable(sk);
+      setGraphEdges(edges);
       setSkillsLoaded(true);
     } catch (e) {
       console.error("[SystemPrompt] load skills:", e);
@@ -934,6 +944,10 @@ export const SystemPromptPage = () => {
       setSkillsLoading(false);
     }
   }, [skillsLoaded, skillsLoading]);
+
+  // Load skills + graph up front so the referenced-skill count, related-skill
+  // suggestions, and dependency checks reflect the prompt without opening the picker.
+  useEffect(() => { void ensureSkillsLoaded(); }, [ensureSkillsLoaded]);
 
   // ── Scrollspy for outline rail ───────────────────────────────────────────────
   const sectionRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -1301,11 +1315,23 @@ export const SystemPromptPage = () => {
     [sections]
   );
 
-  const referencedSkillsCount = useMemo(() => {
-    if (skillsTable.length === 0) return 0;
+  const referencedIds = useMemo(() => {
+    if (skillsTable.length === 0) return [] as string[];
     const { skill_ids } = extractSkillIdsFromSections(sections, skillsTable);
-    return new Set(skill_ids).size;
+    return [...new Set(skill_ids)];
   }, [sections, skillsTable]);
+  const referencedSkillsCount = referencedIds.length;
+
+  // Feature 1: skills related (via the topology graph) to what's already referenced.
+  const relatedSuggestions = useMemo(
+    () => suggestRelatedSkills(referencedIds, graphEdges, skillsTable),
+    [referencedIds, graphEdges, skillsTable]
+  );
+  // Feature 2: catalog dependencies of referenced skills that aren't referenced yet.
+  const missingDeps = useMemo(
+    () => findMissingDependencies(referencedIds, skillsTable),
+    [referencedIds, skillsTable]
+  );
 
   const versionLabel = useMemo(() => {
     if (history.length === 0) return null;
@@ -1434,9 +1460,20 @@ export const SystemPromptPage = () => {
             <span style={{ color: "var(--fg-mute)" }}>·</span>
             <span
               style={{ color: totalTokens >= 10000 ? "var(--danger)" : totalTokens >= 6000 ? "var(--warn)" : undefined }}
-              title={totalTokens >= 6000 ? "Large system prompts cost more context budget per turn" : undefined}
+              title="Approximate token cost of the assembled CLAUDE.md — the whole prompt (skills you reference are inlined as text) counts against every turn's context budget."
             >
               {totalTokens.toLocaleString()} tokens
+            </span>
+            <span
+              title={`${Math.round((totalTokens / TOKEN_BUDGET) * 100)}% of a ${TOKEN_BUDGET.toLocaleString()}-token soft budget`}
+              style={{ display: "inline-flex", width: 72, height: 6, borderRadius: 3, background: "var(--bg-2)", overflow: "hidden", alignSelf: "center" }}
+            >
+              <span
+                style={{
+                  width: `${Math.min(100, (totalTokens / TOKEN_BUDGET) * 100)}%`,
+                  background: totalTokens >= 10000 ? "var(--danger)" : totalTokens >= 6000 ? "var(--warn)" : "var(--dt-green)",
+                }}
+              />
             </span>
             <span style={{ color: "var(--fg-mute)" }}>·</span>
             <span>{referencedSkillsCount} skills referenced</span>
@@ -1634,6 +1671,128 @@ export const SystemPromptPage = () => {
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* ── Missing-dependency check (feature 2) ───────────────────────────── */}
+      {missingDeps.length > 0 && (
+        <div
+          style={{
+            padding: "12px 36px",
+            borderBottom: "1px solid var(--border-soft)",
+            background: "rgba(255, 159, 64, 0.07)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+            <span style={{ color: "var(--warn)", fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>
+              Missing dependencies ({missingDeps.length})
+            </span>
+            <span style={{ color: "var(--fg-3)", fontSize: 11 }}>
+              Referenced skills depend on these, but they aren't in the prompt.
+            </span>
+            <button
+              type="button"
+              onClick={() => { for (const d of missingDeps) addSkillToSection(d.missing); }}
+              style={{
+                marginLeft: "auto",
+                background: "rgba(255, 159, 64, 0.15)",
+                border: "1px solid var(--warn)",
+                color: "var(--warn)",
+                borderRadius: 4,
+                padding: "2px 10px",
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Add all
+            </button>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {missingDeps.map((d) => (
+              <div key={d.missing.id} style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <Link to={`/skills/${d.missing.id}`} style={{ color: "var(--dt-blue-soft)", textDecoration: "none", fontWeight: 600, fontSize: 12 }}>
+                    {d.missing.name}
+                  </Link>
+                  <div style={{ color: "var(--fg-3)", fontSize: 11, marginTop: 2 }}>
+                    Required by {d.requiredBy.map((s) => s.name).join(", ")}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => addSkillToSection(d.missing)}
+                  style={{
+                    background: "rgba(20, 150, 255, 0.12)",
+                    border: "1px solid var(--dt-blue)",
+                    color: "var(--dt-blue)",
+                    borderRadius: 4,
+                    padding: "2px 8px",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  + Add
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ── Related-skill suggestions (feature 1) ──────────────────────────── */}
+      {relatedSuggestions.length > 0 && !suggestionsDismissed && (
+        <div
+          style={{
+            padding: "12px 36px",
+            borderBottom: "1px solid var(--border-soft)",
+            background: "rgba(20, 150, 255, 0.05)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+            <span style={{ color: "var(--dt-blue)", fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>
+              Skills often used together ({relatedSuggestions.length})
+            </span>
+            <span style={{ color: "var(--fg-3)", fontSize: 11 }}>
+              Based on your topology graph — related to skills already referenced.
+            </span>
+            <button
+              type="button"
+              onClick={() => setSuggestionsDismissed(true)}
+              style={{ marginLeft: "auto", background: "transparent", border: "none", color: "var(--fg-3)", cursor: "pointer", fontSize: 12 }}
+            >
+              ✕ Dismiss
+            </button>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {relatedSuggestions.map((sug) => (
+              <div key={sug.skill.id} style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <Link to={`/skills/${sug.skill.id}`} style={{ color: "var(--dt-blue-soft)", textDecoration: "none", fontWeight: 600, fontSize: 12 }}>
+                    {sug.skill.name}
+                  </Link>
+                  <div style={{ color: "var(--fg-3)", fontSize: 11, marginTop: 2 }}>{sug.reason}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => addSkillToSection(sug.skill)}
+                  style={{
+                    background: "rgba(20, 150, 255, 0.12)",
+                    border: "1px solid var(--dt-blue)",
+                    color: "var(--dt-blue)",
+                    borderRadius: 4,
+                    padding: "2px 8px",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  + Add
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

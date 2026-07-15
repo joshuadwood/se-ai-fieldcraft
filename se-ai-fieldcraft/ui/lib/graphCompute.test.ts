@@ -231,6 +231,22 @@ describe("extractSkillIdsFromSections", () => {
     const result = extractSkillIdsFromSections([{ name: "Tasks", content: "/nonexistent" }], skills);
     expect(result.skill_ids).toEqual([]);
   });
+
+  it("matches a backtick-wrapped skill name (the picker's insertion format)", () => {
+    const result = extractSkillIdsFromSections(
+      [{ name: "Tasks", content: "- Consult skill `MySkill` at `~/claude/skills/my`." }],
+      skills
+    );
+    expect(result.skill_ids).toEqual(["1"]);
+  });
+
+  it("does not false-match a backtick-wrapped path or code snippet", () => {
+    const result = extractSkillIdsFromSections(
+      [{ name: "Tasks", content: "Run `~/claude/skills/whatever` and `npm test`." }],
+      skills
+    );
+    expect(result.skill_ids).toEqual([]);
+  });
 });
 
 describe("convexHull", () => {

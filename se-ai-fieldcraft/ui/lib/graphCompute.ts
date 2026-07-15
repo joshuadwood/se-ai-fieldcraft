@@ -239,16 +239,21 @@ export function extractSkillIdsFromSections(
   for (const section of sections) {
     const lines = section.content.split("\n");
     for (const line of lines) {
-      // Match "- Consider using /skillName" or standalone "/skillName" references
-      const match = line.match(/\/([A-Za-z0-9_\-\.]+)/);
-      if (!match) continue;
-      const candidate = match[1].toLowerCase();
-      const skill = skillByName.get(candidate);
-      if (!skill || seen.has(skill.id)) continue;
-      seen.add(skill.id);
-      skill_ids.push(skill.id);
-      section_placements[skill.id] = section.name.toUpperCase() || "UNKNOWN";
-      if (skill.pinned) persist_flagged.push(skill.id);
+      // A skill can be referenced two ways: slash-prefixed ("/skillName", the
+      // manual/legacy form) or backtick-wrapped (`skill-name`, what the skill
+      // picker inserts). Collect both. Backtick content only counts when it
+      // exactly matches a catalog skill name, so wrapped paths/code don't false-match.
+      const candidates: string[] = [];
+      for (const m of line.matchAll(/\/([A-Za-z0-9_\-.]+)/g)) candidates.push(m[1].toLowerCase());
+      for (const m of line.matchAll(/`([^`]+)`/g)) candidates.push(m[1].trim().toLowerCase());
+      for (const candidate of candidates) {
+        const skill = skillByName.get(candidate);
+        if (!skill || seen.has(skill.id)) continue;
+        seen.add(skill.id);
+        skill_ids.push(skill.id);
+        section_placements[skill.id] = section.name.toUpperCase() || "UNKNOWN";
+        if (skill.pinned) persist_flagged.push(skill.id);
+      }
     }
   }
 

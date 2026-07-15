@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Button } from "@dynatrace/strato-components/buttons";
 import { Flex } from "@dynatrace/strato-components/layouts";
@@ -23,6 +23,8 @@ import { DEFAULT_ANTHROPIC_MODEL, enrichContextTriggers, enrichDependsOn } from 
 import { Section } from "../components/Section";
 import { Panel, Badge } from "../components/Panel";
 import { VersionHistoryModal } from "../components/VersionHistoryModal";
+import { computeSkillQuality } from "../../lib/skillQuality";
+import { similarSkillsFor } from "../../lib/skillSimilarity";
 
 const CHIP_BASE: React.CSSProperties = {
   display: "inline-block",
@@ -68,6 +70,7 @@ export const SkillDetailsPage = () => {
   const [usageEvents, setUsageEvents] = useState<UsageEvent[]>([]);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [allSkills, setAllSkills] = useState<Skill[]>([]);
 
   useEffect(() => {
     if (!id) return;
@@ -80,6 +83,7 @@ export const SkillDetailsPage = () => {
       .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
 
+    listSkills().then(setAllSkills).catch(() => {});
     loadAnthropicKey().then((k) => setHasApiKey(!!k)).catch(() => {});
     loadDownloadEvents()
       .then((all) => setDownloadEvents(all.filter((e) => e.skillId === id)))
@@ -108,14 +112,15 @@ export const SkillDetailsPage = () => {
     setEnriching(true);
     setEnrichError(null);
     try {
-      const [apiKey, allSkills, settings] = await Promise.all([
+      const [apiKey, catalog, settings] = await Promise.all([
         loadAnthropicKey(),
         listSkills(),
         loadSettings(),
       ]);
       if (!apiKey) throw new Error("No Anthropic API key configured in Settings.");
-      const config = { apiKey, model: settings.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL };
-      const existingNames = allSkills.map((s) => s.name).filter((n) => n !== skill.name);
+      setAllSkills(catalog);
+      const config = { model: settings.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL };
+      const existingNames = catalog.map((s) => s.name).filter((n) => n !== skill.name);
       const [triggers, deps] = await Promise.all([
         enrichContextTriggers(skill.content, config),
         enrichDependsOn(skill.content, existingNames, config),
@@ -150,6 +155,17 @@ export const SkillDetailsPage = () => {
   const hasEnrichmentData =
     skill &&
     ((skill.context_triggers?.length ?? 0) > 0 || (skill.depends_on?.length ?? 0) > 0);
+
+  // Feature 3 + 4: quality score and near-duplicates (need the full catalog).
+  const catalogForAnalysis = allSkills.length > 0 ? allSkills : skill ? [skill] : [];
+  const quality = useMemo(
+    () => (skill ? computeSkillQuality(skill, catalogForAnalysis) : null),
+    [skill, catalogForAnalysis]
+  );
+  const similar = useMemo(
+    () => (skill ? similarSkillsFor(skill.id, catalogForAnalysis) : []),
+    [skill, catalogForAnalysis]
+  );
 
   return (
     <Flex flexDirection="column" padding={24} gap={20}>
@@ -344,6 +360,56 @@ export const SkillDetailsPage = () => {
               </Flex>
             </FieldRow>
           </Panel>
+
+          {quality && (
+            <>
+              <Section title="Quality" />
+              <Panel
+                title="Skill quality"
+                accentColor="#BEDF2A"
+                right={
+                  <Badge
+                    label={`${quality.score} / 100 · ${quality.grade}`}
+                    color={quality.grade === "good" ? "#73BE28" : quality.grade === "fair" ? "#FF9F40" : "#E5484D"}
+                  />
+                }
+              >
+                <Text color="secondary" style={{ fontSize: 12 }}>
+                  Graded on the properties that drive whether an agent selects this skill correctly.
+                </Text>
+                {quality.checks.map((c) => (
+                  <FieldRow key={c.id} label={c.label}>
+                    <Flex alignItems="center" gap={8}>
+                      <span style={{ color: c.pass ? "#73BE28" : "#E5484D", fontSize: 13, fontWeight: 700 }}>
+                        {c.pass ? "✓" : "✗"}
+                      </span>
+                      <Text style={{ fontSize: 12, color: c.pass ? "var(--dt-color-text-secondary)" : "var(--dt-color-text-primary)" }}>
+                        {c.detail}
+                      </Text>
+                    </Flex>
+                  </FieldRow>
+                ))}
+              </Panel>
+            </>
+          )}
+
+          {similar.length > 0 && (
+            <>
+              <Section title="Similar skills" />
+              <Panel title="Possible duplicates" accentColor="#9C67D7">
+                <Text color="secondary" style={{ fontSize: 12 }}>
+                  These skills share a lot of vocabulary with this one — consider consolidating.
+                </Text>
+                {similar.slice(0, 8).map((sim) => (
+                  <FieldRow key={sim.skill.id} label={`${Math.round(sim.score * 100)}% overlap`}>
+                    <Link to={`/skills/${sim.skill.id}`} style={{ color: "#1496FF", textDecoration: "none", fontSize: 13 }}>
+                      {sim.skill.name}
+                    </Link>
+                  </FieldRow>
+                ))}
+              </Panel>
+            </>
+          )}
 
           {(displaySkill.references?.length ?? 0) > 0 && (
             <>

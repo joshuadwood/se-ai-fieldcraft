@@ -31,6 +31,8 @@ import { downloadAllSkillsZip, downloadSkillZip } from "../../lib/skillDownload"
 import { importSkillsZip } from "../../lib/skillImport";
 import { onCommand } from "../../lib/commandBus";
 import { useIsMobile } from "../../lib/useMediaQuery";
+import { computeSkillQuality } from "../../lib/skillQuality";
+import { computeOverlaps } from "../../lib/skillSimilarity";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 const SOURCE_DOT_COLORS: Record<string, string> = {
@@ -689,6 +691,8 @@ function SkillCard({
   skill,
   downloadEvents,
   usageEvents,
+  quality,
+  overlapCount,
   viewMode,
   categoryColor,
   categories,
@@ -707,6 +711,8 @@ function SkillCard({
   skill: Skill;
   downloadEvents: DownloadEvent[];
   usageEvents: UsageEvent[];
+  quality: { score: number; grade: "good" | "fair" | "poor" };
+  overlapCount: number;
   viewMode: "grid" | "list";
   categoryColor: string;
   categories: string[];
@@ -958,6 +964,30 @@ function SkillCard({
           {daysSinceUpdate > 30 && (
             <span style={{ fontSize: 10, color: "var(--warn)", fontFamily: "ui-monospace, 'IBM Plex Mono', monospace" }}>
               · {daysSinceUpdate}d stale
+            </span>
+          )}
+          <span
+            title={`Skill quality ${quality.score}/100 (${quality.grade}) — open the skill for the full breakdown`}
+            style={{
+              marginLeft: "auto",
+              fontSize: 10,
+              fontWeight: 700,
+              fontFamily: "ui-monospace, 'IBM Plex Mono', monospace",
+              padding: "1px 6px",
+              borderRadius: 4,
+              color: quality.grade === "good" ? "var(--dt-green)" : quality.grade === "fair" ? "var(--warn)" : "var(--danger)",
+              background: quality.grade === "good" ? "rgba(115, 190, 40, 0.12)" : quality.grade === "fair" ? "rgba(255, 159, 64, 0.12)" : "rgba(229, 72, 77, 0.12)",
+              border: `1px solid ${quality.grade === "good" ? "rgba(115, 190, 40, 0.4)" : quality.grade === "fair" ? "rgba(255, 159, 64, 0.4)" : "rgba(229, 72, 77, 0.4)"}`,
+            }}
+          >
+            Q {quality.score}
+          </span>
+          {overlapCount > 0 && (
+            <span
+              title={`${overlapCount} near-duplicate skill${overlapCount === 1 ? "" : "s"} — possible consolidation candidate`}
+              style={{ fontSize: 10, color: "var(--dt-purple-soft)", fontFamily: "ui-monospace, 'IBM Plex Mono', monospace" }}
+            >
+              ⧉ {overlapCount}
             </span>
           )}
         </div>
@@ -1697,6 +1727,26 @@ export const SkillsPage = () => {
     return counts;
   }, [skills]);
 
+  // Feature 3: per-skill quality score (name-collision check needs the full list).
+  const qualityById = useMemo(() => {
+    const m = new Map<string, { score: number; grade: "good" | "fair" | "poor" }>();
+    for (const s of skills) {
+      const q = computeSkillQuality(s, skills);
+      m.set(s.id, { score: q.score, grade: q.grade });
+    }
+    return m;
+  }, [skills]);
+
+  // Feature 4: how many near-duplicates each skill has, from pairwise overlap.
+  const overlapCountById = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const { a, b } of computeOverlaps(skills)) {
+      m.set(a.id, (m.get(a.id) ?? 0) + 1);
+      m.set(b.id, (m.get(b.id) ?? 0) + 1);
+    }
+    return m;
+  }, [skills]);
+
   const availableCategories = useMemo(() => {
     const cats = new Set<string>();
     for (const s of skills) if (s.category) cats.add(s.category);
@@ -2382,6 +2432,8 @@ export const SkillsPage = () => {
               viewMode={effectiveViewMode}
               downloadEvents={downloadEvents.filter((e) => e.skillId === skill.id)}
               usageEvents={usageEvents.filter((e) => e.skillId === skill.id)}
+              quality={qualityById.get(skill.id) ?? { score: 0, grade: "poor" }}
+              overlapCount={overlapCountById.get(skill.id) ?? 0}
               categoryColor={categoryColorMap.get(skill.category ?? "Uncategorized") ?? "var(--fg-mute)"}
               categories={allCategoryNames}
               platforms={allPlatforms}
