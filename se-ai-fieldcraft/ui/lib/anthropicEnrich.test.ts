@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { functions } from "@dynatrace-sdk/app-utils";
-import { enrichContextTriggers, enrichDependsOn, recommendSkills } from "./anthropicEnrich";
+import { enrichContextTriggers, enrichDependsOn, recommendSkills, improveSkill } from "./anthropicEnrich";
 
 vi.mock("@dynatrace-sdk/app-utils", () => ({
   functions: { call: vi.fn() },
@@ -50,6 +50,24 @@ describe("recommendSkills", () => {
     vi.mocked(functions.call).mockResolvedValue(jsonResponse(recs));
     const result = await recommendSkills("task", [{ id: "1", name: "Alpha", context_triggers: [] }], config);
     expect(result).toEqual(recs);
+  });
+});
+
+describe("improveSkill", () => {
+  it("returns {} without calling the function when there are no weak aspects", async () => {
+    const result = await improveSkill("content", [], config);
+    expect(result).toEqual({});
+    expect(functions.call).not.toHaveBeenCalled();
+  });
+
+  it("calls the improve-skill function with the weak aspects and returns the improvement", async () => {
+    const improvement = { description: "Better", context_triggers: ["when x"] };
+    vi.mocked(functions.call).mockResolvedValue(jsonResponse(improvement));
+    const result = await improveSkill("content", ["description", "triggers"], config);
+    expect(result).toEqual(improvement);
+    expect(functions.call).toHaveBeenCalledWith("improve-skill", {
+      data: { content: "content", weakAspects: ["description", "triggers"], model: "model" },
+    });
   });
 });
 

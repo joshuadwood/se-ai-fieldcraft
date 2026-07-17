@@ -5,6 +5,7 @@ import { Flex } from "@dynatrace/strato-components/layouts";
 import { Heading, Text } from "@dynatrace/strato-components/typography";
 import { Markdown, ProgressBar } from "@dynatrace/strato-components/content";
 import {
+  deleteSkill,
   getSkill,
   listSkills,
   loadAnthropicKey,
@@ -19,12 +20,22 @@ import {
 } from "../../lib/storage";
 import { downloadSkillZip } from "../../lib/skillDownload";
 import { computeTokenWeight, scanToolTargets } from "../../lib/skillParser";
-import { DEFAULT_ANTHROPIC_MODEL, enrichContextTriggers, enrichDependsOn } from "../../lib/anthropicEnrich";
+import {
+  DEFAULT_ANTHROPIC_MODEL,
+  enrichContextTriggers,
+  enrichDependsOn,
+  improveSkill,
+  type ImprovableAspect,
+  type SkillImprovement,
+} from "../../lib/anthropicEnrich";
 import { Section } from "../components/Section";
 import { Panel, Badge } from "../components/Panel";
 import { VersionHistoryModal } from "../components/VersionHistoryModal";
+import { ImproveSkillModal } from "../components/ImproveSkillModal";
+import { MergeSkillsModal } from "../components/MergeSkillsModal";
 import { computeSkillQuality } from "../../lib/skillQuality";
 import { similarSkillsFor } from "../../lib/skillSimilarity";
+import { mergeSkills, repointDependents, type MergePicks } from "../../lib/skillMerge";
 
 const CHIP_BASE: React.CSSProperties = {
   display: "inline-block",
@@ -71,6 +82,13 @@ export const SkillDetailsPage = () => {
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [allSkills, setAllSkills] = useState<Skill[]>([]);
+  const [improving, setImproving] = useState(false);
+  const [improveError, setImproveError] = useState<string | null>(null);
+  const [improvement, setImprovement] = useState<SkillImprovement | null>(null);
+  const [applyingImprovement, setApplyingImprovement] = useState(false);
+  const [mergeTarget, setMergeTarget] = useState<Skill | null>(null);
+  const [merging, setMerging] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!id) return;
@@ -140,6 +158,85 @@ export const SkillDetailsPage = () => {
       setEnrichError(String(e));
     } finally {
       setEnriching(false);
+    }
+  };
+
+  // Quality checks the model can fix with text. Maps QualityCheck ids to the
+  // improve-skill aspect vocabulary.
+  const FIXABLE: ImprovableAspect[] = ["description", "use_for", "do_not_use_for", "triggers"];
+
+  const handleImprove = async () => {
+    if (!skill) return;
+    setImproving(true);
+    setImproveError(null);
+    try {
+      const [apiKey, catalog, settings] = await Promise.all([
+        loadAnthropicKey(),
+        listSkills(),
+        loadSettings(),
+      ]);
+      if (!apiKey) throw new Error("No Anthropic API key configured in Settings.");
+      setAllSkills(catalog);
+      const q = computeSkillQuality(skill, catalog.length > 0 ? catalog : [skill]);
+      const weak = q.checks
+        .filter((c) => !c.pass && FIXABLE.includes(c.id as ImprovableAspect))
+        .map((c) => c.id as ImprovableAspect);
+      if (weak.length === 0) {
+        setImproveError("Nothing to improve — all text-fixable checks already pass.");
+        return;
+      }
+      const config = { model: settings.anthropicModel ?? DEFAULT_ANTHROPIC_MODEL };
+      const result = await improveSkill(skill.content, weak, config);
+      const empty =
+        !result.description && !result.use_for && !result.do_not_use_for && (result.context_triggers?.length ?? 0) === 0;
+      if (empty) {
+        setImproveError("The model did not return any usable suggestions. Try again.");
+        return;
+      }
+      setImprovement(result);
+    } catch (e) {
+      setImproveError(String(e));
+    } finally {
+      setImproving(false);
+    }
+  };
+
+  const handleApplyImprovement = async (patch: Partial<Skill>) => {
+    if (!skill) return;
+    setApplyingImprovement(true);
+    setImproveError(null);
+    try {
+      const patched = await patchSkill({ ...skill, ...patch });
+      setSkill(patched);
+      setImprovement(null);
+    } catch (e) {
+      setImproveError(String(e));
+    } finally {
+      setApplyingImprovement(false);
+    }
+  };
+
+  const handleMerge = async (survivor: Skill, removed: Skill, picks: MergePicks) => {
+    setMerging(true);
+    setMergeError(null);
+    try {
+      const merged = mergeSkills(survivor, removed, picks);
+      await patchSkill(merged);
+      // Repoint any other skill that depended on the removed one, so the merge
+      // doesn't manufacture broken dependencies.
+      const dependents = repointDependents(allSkills, removed.name, survivor.name);
+      for (const dep of dependents) await patchSkill(dep);
+      await deleteSkill(removed.id);
+      // Land on the survivor: reload it and the catalog.
+      const [fresh, catalog] = await Promise.all([getSkill(survivor.id), listSkills()]);
+      setAllSkills(catalog);
+      if (fresh) setSkill(fresh);
+      setMergeTarget(null);
+      if (survivor.id !== id) navigate(`/skills/${survivor.id}`);
+    } catch (e) {
+      setMergeError(String(e));
+    } finally {
+      setMerging(false);
     }
   };
 
@@ -368,15 +465,30 @@ export const SkillDetailsPage = () => {
                 title="Skill quality"
                 accentColor="#BEDF2A"
                 right={
-                  <Badge
-                    label={`${quality.score} / 100 · ${quality.grade}`}
-                    color={quality.grade === "good" ? "#73BE28" : quality.grade === "fair" ? "#FF9F40" : "#E5484D"}
-                  />
+                  <Flex gap={8} alignItems="center">
+                    {quality.checks.some((c) => !c.pass && FIXABLE.includes(c.id as ImprovableAspect)) && (
+                      <Button
+                        variant="accent"
+                        disabled={improving || !hasApiKey}
+                        onClick={handleImprove}
+                        title={hasApiKey ? "Draft AI fixes for the failing checks" : "Configure an Anthropic key in Settings"}
+                      >
+                        {improving ? "Drafting…" : "✨ Improve"}
+                      </Button>
+                    )}
+                    <Badge
+                      label={`${quality.score} / 100 · ${quality.grade}`}
+                      color={quality.grade === "good" ? "#73BE28" : quality.grade === "fair" ? "#FF9F40" : "#E5484D"}
+                    />
+                  </Flex>
                 }
               >
                 <Text color="secondary" style={{ fontSize: 12 }}>
                   Graded on the properties that drive whether an agent selects this skill correctly.
                 </Text>
+                {improveError && (
+                  <Text color="critical" style={{ fontSize: 12 }}>{improveError}</Text>
+                )}
                 {quality.checks.map((c) => (
                   <FieldRow key={c.id} label={c.label}>
                     <Flex alignItems="center" gap={8}>
@@ -400,11 +512,19 @@ export const SkillDetailsPage = () => {
                 <Text color="secondary" style={{ fontSize: 12 }}>
                   These skills share a lot of vocabulary with this one — consider consolidating.
                 </Text>
+                {mergeError && (
+                  <Text color="critical" style={{ fontSize: 12 }}>{mergeError}</Text>
+                )}
                 {similar.slice(0, 8).map((sim) => (
                   <FieldRow key={sim.skill.id} label={`${Math.round(sim.score * 100)}% overlap`}>
-                    <Link to={`/skills/${sim.skill.id}`} style={{ color: "#1496FF", textDecoration: "none", fontSize: 13 }}>
-                      {sim.skill.name}
-                    </Link>
+                    <Flex alignItems="center" gap={12} justifyContent="space-between">
+                      <Link to={`/skills/${sim.skill.id}`} style={{ color: "#1496FF", textDecoration: "none", fontSize: 13 }}>
+                        {sim.skill.name}
+                      </Link>
+                      <Button variant="default" onClick={() => { setMergeError(null); setMergeTarget(sim.skill); }}>
+                        Merge…
+                      </Button>
+                    </Flex>
                   </FieldRow>
                 ))}
               </Panel>
@@ -499,6 +619,24 @@ export const SkillDetailsPage = () => {
       )}
       {showHistory && skill && (
         <VersionHistoryModal skill={skill} onClose={() => setShowHistory(false)} />
+      )}
+      {improvement && skill && (
+        <ImproveSkillModal
+          skill={skill}
+          improvement={improvement}
+          applying={applyingImprovement}
+          onCancel={() => setImprovement(null)}
+          onApply={handleApplyImprovement}
+        />
+      )}
+      {mergeTarget && skill && (
+        <MergeSkillsModal
+          current={skill}
+          other={mergeTarget}
+          merging={merging}
+          onCancel={() => setMergeTarget(null)}
+          onMerge={handleMerge}
+        />
       )}
     </Flex>
   );

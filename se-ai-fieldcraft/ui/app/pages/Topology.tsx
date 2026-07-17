@@ -11,6 +11,7 @@ import {
   saveGraphEdges,
   loadGraphClusters,
   saveGraphClusters,
+  renameCluster,
   saveCooccurrenceMatrix,
   backfillUsageFromHistory,
   loadUsageEvents,
@@ -127,6 +128,7 @@ interface NodeCardProps {
   selected: boolean;
   focused: boolean;
   dimmed: boolean;
+  highlighted?: boolean;
   onFocusToggle: (id: string) => void;
 }
 const NodeCard = React.memo(function NodeCard({
@@ -135,6 +137,7 @@ const NodeCard = React.memo(function NodeCard({
   selected,
   focused,
   dimmed,
+  highlighted,
   onFocusToggle,
 }: NodeCardProps) {
   const accent = categoryAccent(skill.category);
@@ -145,12 +148,18 @@ const NodeCard = React.memo(function NodeCard({
         width: NODE_W,
         minHeight: NODE_H,
         background: "var(--bg-1)",
-        border: selected ? "1.5px solid var(--dt-purple)" : "1px solid var(--border)",
+        border: selected
+          ? "1.5px solid var(--dt-purple)"
+          : highlighted
+          ? "1.5px solid var(--dt-lime)"
+          : "1px solid var(--border)",
         borderRadius: 10,
         padding: "12px 14px 10px 18px",
         color: "var(--fg)",
         boxShadow: selected
           ? "0 0 0 6px rgba(111, 45, 168, 0.18), 0 4px 14px rgba(0,0,0,0.5)"
+          : highlighted
+          ? "0 0 0 5px rgba(190, 223, 42, 0.18), 0 4px 14px rgba(0,0,0,0.5)"
           : "0 4px 14px rgba(0, 0, 0, 0.45)",
         opacity: dimmed ? 0.25 : 1,
         transition: "opacity 140ms ease",
@@ -822,6 +831,7 @@ interface CanvasProps {
   edgeTypeFilter: Set<string>;
   selectedSkillId: string | null;
   focusedSkillId: string | null;
+  highlightIds: Set<string> | null;
   onSelect: (id: string | null) => void;
   onFocusToggle: (id: string) => void;
 }
@@ -833,6 +843,7 @@ function TopologyCanvas({
   edgeTypeFilter,
   selectedSkillId,
   focusedSkillId,
+  highlightIds,
   onSelect,
   onFocusToggle,
 }: CanvasProps) {
@@ -1137,8 +1148,9 @@ function TopologyCanvas({
             const pos = projectPos(id);
             if (!pos) return null;
             const kind = n.data("kind") as string;
+            const clusterDim = highlightIds !== null ? !highlightIds.has(id) : false;
             const adjDim =
-              focusAdjacent !== null ? !focusAdjacent.has(id) : false;
+              (focusAdjacent !== null ? !focusAdjacent.has(id) : false) || clusterDim;
             const w = kind === "ref" ? 160 : NODE_W;
             const h = kind === "ref" ? 52 : NODE_H;
             const left = pos.x - (w * pos.zoom) / 2;
@@ -1170,6 +1182,7 @@ function TopologyCanvas({
                         selected={selectedSkillId === id}
                         focused={focusedSkillId === id}
                         dimmed={adjDim}
+                        highlighted={highlightIds?.has(id) ?? false}
                         onFocusToggle={onFocusToggle}
                       />
                     );
@@ -1444,6 +1457,22 @@ export const TopologyPage = () => {
   // Selection / focus
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
   const [focusedSkillId, setFocusedSkillId] = useState<string | null>(null);
+  const [selectedClusterId, setSelectedClusterId] = useState<string | null>(null);
+
+  // Members of the selected cluster — dims non-members and rings members on the canvas.
+  const clusterHighlightIds = useMemo(() => {
+    if (!selectedClusterId) return null;
+    const c = clusters.find((cl) => cl.cluster_id === selectedClusterId);
+    return c ? new Set(c.skill_ids) : null;
+  }, [selectedClusterId, clusters]);
+
+  const handleRenameCluster = useCallback(async (clusterId: string, currentName: string) => {
+    const name = window.prompt("Rename cluster", currentName);
+    if (name === null) return;
+    const trimmed = name.trim();
+    setClusters((prev) => prev.map((c) => (c.cluster_id === clusterId ? { ...c, custom_name: trimmed || undefined } : c)));
+    try { await renameCluster(clusterId, trimmed); } catch { /* non-fatal; local state already updated */ }
+  }, []);
 
   const allCategories = useMemo(
     () => [...new Set(skills.map((s) => s.category).filter(Boolean) as string[])],
@@ -1865,6 +1894,70 @@ export const TopologyPage = () => {
         </div>
       )}
 
+      {/* Clusters band — surfaces the co-occurrence clusters computed at recompute time */}
+      {!loading && clusters.length > 0 && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "10px 36px",
+            borderBottom: "1px solid var(--border-soft)",
+            background: "rgba(19, 24, 38, 0.35)",
+            flexWrap: "wrap",
+            flexShrink: 0,
+          }}
+        >
+          <span style={{ fontSize: 11, color: "var(--fg-3)", textTransform: "uppercase", letterSpacing: "0.1em", fontWeight: 500 }}>
+            Clusters
+          </span>
+          {clusters.map((c) => {
+            const active = selectedClusterId === c.cluster_id;
+            const label = c.custom_name || c.cluster_name;
+            return (
+              <span
+                key={c.cluster_id}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "5px 10px",
+                  borderRadius: 8,
+                  background: active ? "rgba(190, 223, 42, 0.12)" : "var(--bg-1)",
+                  border: `1px solid ${active ? "rgba(190, 223, 42, 0.5)" : "var(--border)"}`,
+                  color: active ? "var(--dt-lime)" : "var(--fg-2)",
+                  fontSize: 12,
+                }}
+              >
+                <button
+                  onClick={() => setSelectedClusterId(active ? null : c.cluster_id)}
+                  title={active ? "Clear cluster highlight" : "Highlight this cluster on the graph"}
+                  style={{ background: "transparent", border: "none", color: "inherit", cursor: "pointer", fontSize: 12, fontWeight: 500, padding: 0, display: "inline-flex", alignItems: "center", gap: 6 }}
+                >
+                  {label}
+                  <span style={{ color: "var(--fg-mute)", fontFamily: "'IBM Plex Mono', ui-monospace, monospace" }}>
+                    {c.skill_ids.length}
+                  </span>
+                </button>
+                <button
+                  onClick={() => handleRenameCluster(c.cluster_id, label)}
+                  title="Rename cluster"
+                  aria-label={`Rename ${label}`}
+                  style={{ background: "transparent", border: "none", color: "var(--fg-mute)", cursor: "pointer", fontSize: 11, padding: 0 }}
+                >
+                  ✎
+                </button>
+              </span>
+            );
+          })}
+          {selectedClusterId && (
+            <button onClick={() => setSelectedClusterId(null)} style={ghostBtnStyle}>
+              Clear highlight
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Body grid */}
       <div
         style={{
@@ -1896,6 +1989,7 @@ export const TopologyPage = () => {
             edgeTypeFilter={edgeTypeFilter}
             selectedSkillId={selectedSkillId}
             focusedSkillId={focusedSkillId}
+            highlightIds={clusterHighlightIds}
             onSelect={setSelectedSkillId}
             onFocusToggle={handleFocusToggle}
           />

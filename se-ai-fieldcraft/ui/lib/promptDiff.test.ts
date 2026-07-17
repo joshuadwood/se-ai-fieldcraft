@@ -26,7 +26,7 @@ describe("diffLines", () => {
 });
 
 describe("diffSections", () => {
-  const s = (name: string, content: string) => ({ name, content });
+  const s = (name: string, content: string) => ({ id: name, name, content });
 
   it("classifies added, removed, changed, and unchanged sections", () => {
     const prev = [s("Goal", "old goal"), s("Tasks", "keep")];

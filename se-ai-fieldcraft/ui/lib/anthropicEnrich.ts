@@ -52,6 +52,38 @@ export async function enrichDependsOn(
   return callEnrichFunction("depends_on", content, existingSkillNames, config);
 }
 
+// ── Feature 1: One-click improve ──────────────────────────────────────────────
+export type ImprovableAspect = "description" | "use_for" | "do_not_use_for" | "triggers";
+
+export interface SkillImprovement {
+  description?: string;
+  use_for?: string;
+  do_not_use_for?: string;
+  context_triggers?: string[];
+}
+
+// Asks the server-side function to draft fixes for the given weak quality aspects.
+export async function improveSkill(
+  content: string,
+  weakAspects: ImprovableAspect[],
+  config: EnrichConfig
+): Promise<SkillImprovement> {
+  if (weakAspects.length === 0) return {};
+  try {
+    const response = await functions.call("improve-skill", {
+      data: { content, weakAspects, model: config.model },
+    });
+    return response.json() as Promise<SkillImprovement>;
+  } catch (err: unknown) {
+    const cause = (err as { cause?: Response }).cause;
+    if (cause instanceof Response) {
+      const body = await cause.text().catch(() => "(no body)");
+      throw new Error(`Function failed (${cause.status}): ${body.slice(0, 400)}`);
+    }
+    throw err;
+  }
+}
+
 export interface SkillRecommendation {
   skillId: string;
   skillName: string;

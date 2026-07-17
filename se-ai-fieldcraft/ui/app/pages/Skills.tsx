@@ -1663,14 +1663,9 @@ export const SkillsPage = () => {
     });
   }, []);
 
-  const handleReenrich = useCallback(async () => {
-    if (!anthropicKey) {
-      pushToast("error", "No Anthropic API key configured. Add it in Settings.");
-      return;
-    }
-    const toEnrich = skills.filter((s) => selectedIds.has(s.id));
-    if (toEnrich.length === 0) return;
-
+  // Shared enrichment loop — enriches triggers + depends_on for a list of skills,
+  // reporting progress and patching each as it completes. Returns the success count.
+  const runEnrich = useCallback(async (toEnrich: Skill[]): Promise<number> => {
     setEnriching(true);
     setEnrichProgress([0, toEnrich.length]);
 
@@ -1692,7 +1687,7 @@ export const SkillsPage = () => {
         setSkills((prev) => prev.map((s) => s.id === skill.id ? patched : s));
         succeeded++;
       } catch (e) {
-        log(`re-enrichment failed for ${skill.name}: ${String(e)}`);
+        log(`enrichment failed for ${skill.name}: ${String(e)}`);
       }
       done++;
       setEnrichProgress([done, toEnrich.length]);
@@ -1700,9 +1695,31 @@ export const SkillsPage = () => {
 
     setEnriching(false);
     setEnrichProgress(null);
+    return succeeded;
+  }, [skills, settings, log]);
+
+  const handleReenrich = useCallback(async () => {
+    if (!anthropicKey) {
+      pushToast("error", "No Anthropic API key configured. Add it in Settings.");
+      return;
+    }
+    const toEnrich = skills.filter((s) => selectedIds.has(s.id));
+    if (toEnrich.length === 0) return;
+    const succeeded = await runEnrich(toEnrich);
     setSelectedIds(new Set());
     pushToast("success", `Re-enriched ${succeeded} skill${succeeded !== 1 ? "s" : ""}.`);
-  }, [anthropicKey, skills, selectedIds, settings, pushToast, log]);
+  }, [anthropicKey, skills, selectedIds, pushToast, runEnrich]);
+
+  const handleEnrichMissingTriggers = useCallback(async () => {
+    if (!anthropicKey) {
+      pushToast("error", "No Anthropic API key configured. Add it in Settings.");
+      return;
+    }
+    const toEnrich = skills.filter((s) => (s.context_triggers?.length ?? 0) === 0);
+    if (toEnrich.length === 0) return;
+    const succeeded = await runEnrich(toEnrich);
+    pushToast("success", `Enriched ${succeeded} skill${succeeded !== 1 ? "s" : ""} that were missing triggers.`);
+  }, [anthropicKey, skills, pushToast, runEnrich]);
 
   const handleDownloadAll = async () => {
     setShowDownloadAllConfirm(false);
@@ -1892,6 +1909,11 @@ export const SkillsPage = () => {
       .filter((x) => x.uses > 0 && x.days > ATTENTION_STALE_DAYS)
       .sort((a, b) => b.uses - a.uses);
   }, [skills, usageEvents]);
+
+  const skillsMissingTriggers = useMemo(
+    () => skills.filter((s) => (s.context_triggers?.length ?? 0) === 0),
+    [skills]
+  );
 
   const onListAllDocs = useCallback(async () => {
     try {
@@ -2304,6 +2326,40 @@ export const SkillsPage = () => {
             style={{ fontSize: 13, color: "var(--fg-3)", background: "transparent", border: "none", cursor: "pointer", flexShrink: 0, padding: "0 4px" }}
           >
             ✕
+          </button>
+        </div>
+      )}
+
+      {/* Batch-enrich: skills with no context triggers can be enriched in one pass */}
+      {anthropicKey && skillsMissingTriggers.length > 0 && (
+        <div
+          style={{
+            margin: isMobile ? "0 16px 16px" : "0 36px 20px",
+            padding: "12px 16px",
+            background: "rgba(148, 106, 224, 0.06)",
+            border: "1px solid var(--dt-purple)",
+            borderRadius: 10,
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
+          <span style={{ fontSize: 13, fontWeight: 600, color: "var(--dt-purple)", flexShrink: 0 }}>
+            ✨ {skillsMissingTriggers.length} skill{skillsMissingTriggers.length !== 1 ? "s" : ""} missing context triggers
+          </span>
+          <span style={{ fontSize: 12, color: "var(--fg-3)", flex: 1, minWidth: 0 }}>
+            Triggers help agents pick the right skill. Enrich them in one pass.
+          </span>
+          <button
+            type="button"
+            disabled={enriching}
+            onClick={handleEnrichMissingTriggers}
+            style={{ fontSize: 11, fontWeight: 600, color: "var(--dt-purple)", background: "transparent", border: "1px solid var(--dt-purple)", borderRadius: 6, padding: "5px 12px", cursor: enriching ? "wait" : "pointer", flexShrink: 0, opacity: enriching ? 0.7 : 1 }}
+          >
+            {enriching && enrichProgress
+              ? `Enriching ${enrichProgress[0]} / ${enrichProgress[1]}…`
+              : `Enrich all ${skillsMissingTriggers.length}`}
           </button>
         </div>
       )}

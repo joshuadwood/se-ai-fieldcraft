@@ -13,6 +13,7 @@ const COMMANDS: CommandItem[] = [
   { id: "nav-skills", label: "Go to Skills", group: "Navigate", run: (nav) => nav("/skills") },
   { id: "nav-prompt", label: "Go to System Prompt", group: "Navigate", run: (nav) => nav("/prompt") },
   { id: "nav-topology", label: "Go to Topology", group: "Navigate", run: (nav) => nav("/topology") },
+  { id: "nav-adoption", label: "Go to Adoption", group: "Navigate", run: (nav) => nav("/adoption") },
   { id: "nav-field-notes", label: "Go to Field Notes", group: "Navigate", run: (nav) => nav("/field-notes") },
   { id: "nav-feedback", label: "Go to Feedback", group: "Navigate", run: (nav) => nav("/feedback") },
   { id: "nav-settings", label: "Go to Settings", group: "Navigate", run: (nav) => nav("/settings") },

@@ -2,7 +2,7 @@
 
 A Dynatrace **Strato** app for building a library of AI **skills** and **system prompts**. It catalogs Claude `SKILL.md` files, enriches them with AI‑computed context triggers and dependencies, visualizes how they relate to one another as a topology graph, and composes downloadable `CLAUDE.md` system prompts from reusable sections. All data is persisted on the Dynatrace platform via the Document API.
 
-**Current version:** `v0.29.0`
+**Current version:** `v0.30.0`
 **App ID:** `my.se.ai.fieldcraft` · **Environment:** `https://qof78400.apps.dynatrace.com/`
 
 > ⚠️ **Disclaimer:** field developed, not supported by Dynatrace. Use at your own risk.
@@ -33,13 +33,14 @@ A Dynatrace **Strato** app for building a library of AI **skills** and **system 
 
 SE AI Fieldcraft turns a scattered collection of Claude skills into a managed, searchable, versioned library, and makes it easy to author the `CLAUDE.md` system prompts that put those skills to work. It runs entirely on Dynatrace AppEngine — the UI is TypeScript/React on the Strato design system, persistence is the Document API, and all outbound AI calls run server‑side in App Functions. The Anthropic key is entered once in Settings and stored in its own document; the App Functions read it server‑side, so it is never sent from the browser on enrichment or recommendation calls.
 
-Seven areas, each a top‑nav tab:
+Eight areas, each a top‑nav tab:
 
 | Tab | What it's for |
 |---|---|
 | **Skills** | Upload, browse, filter, enrich, version, and download the skill catalog |
 | **System Prompt** | Compose `CLAUDE.md` from reorderable sections; reference skills inline; save history |
 | **Topology** | Interactive graph of how skills co‑occur, depend on, and reference each other |
+| **Adoption** | Which skills are actually used in saved prompts vs. never used or merely downloaded |
 | **Field Notes** | A quick read on what the app does, why it's useful, and its impact — for anyone new to it |
 | **Feedback** | A "Send feedback" mailto button addressed to the Settings → Feedback email (defaults to `josh.wood@dynatrace.com`) |
 | **Settings** | Sources, categories, platforms, API credentials, visibility, feedback recipient, and graph tuning |
@@ -72,6 +73,7 @@ Configure sources, categories, platforms, DT platform & Anthropic credentials, d
 - **Upload** a skill folder of `SKILL.md` files (single or recursive directory scan) with a chosen **source** label applied to the whole batch.
 - **Auto‑parsing** of frontmatter and body: name, description, category, tags, tools, model, summary, line count, approximate token weight, and regex‑scanned tool targets (Claude Code, Copilot, Cursor, MCP, …).
 - **AI enrichment** — server‑side Anthropic calls compute `context_triggers` (3–5 "use when" phrases) and `depends_on` (related skills from your catalog). Enrich one skill or bulk‑enrich a selection.
+- **Batch‑enrich missing triggers** — a one‑click strip appears when any skills have no `context_triggers`, enriching them all in a single pass with progress.
 - **Versioning** — same‑day edits bump the minor version (`1.0 → 1.1`); a later‑day edit bumps major (`1.1 → 2.0`). Every change appends a snapshot to `versionHistory[]`.
 - **Version history modal** — click a version badge for a field‑level diff across snapshots.
 - **References** — files from a skill's `references/` subdirectory are imported and shown.
@@ -79,7 +81,9 @@ Configure sources, categories, platforms, DT platform & Anthropic credentials, d
 - **Download tracking** — per‑skill 14‑day download sparklines and a total‑downloads stat.
 - **Usage tracking** — every skill referenced in a prompt saved to history, or copied via "Copy SKILL.md" on a skill's detail page, increments that skill's usage count; surfaced as a per‑card 14‑day "used in prompts" sparkline and a total prompt‑uses stat, the adoption counterpart to downloads.
 - **Quality score** — each skill is graded 0–100 on the properties that drive correct agent selection (specific description, `USE FOR` / `DO NOT USE FOR` guidance, ≥3 triggers, reasonable size, unique name); a `Q` chip on the card and a full check‑by‑check breakdown on the detail page.
+- **One‑click Improve** — when a skill fails a text‑fixable quality check, an **Improve** button asks Anthropic to draft the missing pieces (tighter description, `USE FOR` / `DO NOT USE FOR` guidance, more triggers). Each part is shown as a reviewable diff with per‑part accept toggles before it's saved (bumping the version, so it's reversible from history).
 - **Overlap detection** — near‑duplicate skills (high lexical overlap of name/description/triggers) are flagged with a `⧉` count on the card and a "Similar skills" list on the detail page, so consolidation candidates surface before the catalog rots.
+- **Merge** — from the "Similar skills" list, merge a near‑duplicate into the current skill: pick the winning value field‑by‑field, choose which skill survives (keeping its id and history), and the other is deleted while any dependants are automatically repointed to the survivor.
 - **Needs‑attention strip** — flags skills that are actively used in prompts but haven't been updated in 30+ days, with quick links to each and a "Review stale" shortcut; connects the usage KPI to concrete hygiene action.
 - **Filtering** — by source, category, platform, tool target, dependency, time range, token weight (slider), staleness, and favorites; plus full‑text search.
 - **Per‑card actions** — pin/favorite, toggle visibility (Private ↔ Shared with tenant), inline category edit, view, delete, and clickable `depends_on` links that scroll to the target card.
@@ -104,8 +108,13 @@ Configure sources, categories, platforms, DT platform & Anthropic credentials, d
 - Three edge types, color‑coded: **co‑occurs** (behavioral, blue), **depends** (declared, purple), **references** (green), with animated "marching ant" dashes (respecting `prefers-reduced-motion`).
 - **Focus mode** isolates a node and its neighbors; **facets** panel filters the skill set; an **inspector** panel shows per‑skill metadata (tokens, avg PMI, prompt uses, edge counts, persistence rate) and top edges.
 - **Toolbar** — PMI threshold slider, edge‑type toggles, category/source filters, node search, show‑isolated toggle.
+- **Clusters band** — the connected‑component clusters computed at recompute time are listed as chips; selecting one highlights its member nodes (and dims the rest) on the graph, and each cluster can be renamed.
 - **Seed Prompt** — jump straight to the System Prompt builder pre‑loaded with a skill.
 - Zoom / fit controls, a minimap, and node positions persisted to `localStorage`.
+
+### Adoption
+- A dedicated tab that turns the usage/download event streams into curation signals: KPIs for total skills, **never used**, **adoption gap** (downloaded but never referenced), the **most‑used** skill, and **average quality**.
+- Three lists — **Most referenced** (by prompt uses), **Adoption gap** (downloaded, never used), and **Never used** (candidates for review or removal) — each linking to the skill's detail page.
 
 ### Settings
 Organized into a left rail with a sticky save bar (unsaved‑change tracking per section):
@@ -296,7 +305,7 @@ se-ai-fieldcraft/                # the app (this directory)
 │   │   ├── App.tsx              # routes
 │   │   ├── tokens.css           # Dynatrace-tinted dark design tokens
 │   │   ├── components/          # Header, Panel, Section, PageTitle, Card, Kpi, VersionHistoryModal
-│   │   └── pages/               # Skills, SystemPrompt, Topology, Settings, About (+ Home, Data)
+│   │   └── pages/               # Skills, SkillDetails, SystemPrompt, Topology, Adoption, FieldNotes, Feedback, Settings, About
 │   ├── lib/
 │   │   ├── storage.ts           # all Document API CRUD + download tracking
 │   │   ├── skillParser.ts       # SKILL.md frontmatter + category inference

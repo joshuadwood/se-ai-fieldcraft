@@ -5,13 +5,14 @@ const NAV_ITEMS = [
   { to: "/skills", label: "Skills" },
   { to: "/prompt", label: "System Prompt" },
   { to: "/topology", label: "Topology" },
+  { to: "/adoption", label: "Adoption" },
   { to: "/field-notes", label: "Field Notes" },
   { to: "/feedback", label: "Feedback" },
   { to: "/settings", label: "Settings" },
   { to: "/about", label: "About" },
 ];
 
-export const APP_VERSION = "v0.29.0";
+export const APP_VERSION = "v0.30.0";
 
 interface HeaderProps {
   right?: React.ReactNode;

@@ -16,6 +16,7 @@ const ROUTES = [
   { path: "/skills", label: "Skills", expectText: "Skills catalog" },
   { path: "/prompt", label: "System Prompt", expectText: "Sections" },
   { path: "/topology", label: "Topology", expectText: "Skill topology" },
+  { path: "/adoption", label: "Adoption", expectText: "Adoption" },
   { path: "/settings", label: "Settings", expectText: "Settings" },
   { path: "/about", label: "About", expectText: "SE AI Fieldcraft" },
 ];

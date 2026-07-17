@@ -1,5 +1,6 @@
 node_modules/
 artifacts/
+artifacts-manual/
 .env
 .env.local
 *.env
