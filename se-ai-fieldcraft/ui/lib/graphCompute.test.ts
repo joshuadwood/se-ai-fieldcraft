@@ -132,7 +132,15 @@ describe("buildEdgeTable", () => {
     expect(edges[0].confidence).toBe(expected);
   });
 
-  it("creates a declared depends_on edge with case-insensitive name matching", () => {
+  it("creates a declared depends_on edge from an id-based dependency", () => {
+    const withDeps = [skill({ id: "1", name: "Alpha", depends_on: ["2"] }), skill({ id: "2", name: "Beta" })];
+    const edges = buildEdgeTable(withDeps, { scores: {}, maxScore: 0 }, { matrix: {}, skill_frequency: {}, total_prompts: 0, computed_at: "" });
+    expect(edges).toEqual([
+      expect.objectContaining({ source_id: "1", target_id: "2", relationship_type: "depends_on", confidence: "high" }),
+    ]);
+  });
+
+  it("still resolves a depends_on name for pre-migration data (case-insensitive)", () => {
     const withDeps = [skill({ id: "1", name: "Alpha", depends_on: ["beta"] }), skill({ id: "2", name: "Beta" })];
     const edges = buildEdgeTable(withDeps, { scores: {}, maxScore: 0 }, { matrix: {}, skill_frequency: {}, total_prompts: 0, computed_at: "" });
     expect(edges).toEqual([

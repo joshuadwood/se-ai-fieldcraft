@@ -78,7 +78,11 @@ export function buildEdgeTable(
   const edges: StoredGraphEdge[] = [];
   const seen = new Set<string>();
   const skillByName = new Map<string, string>(); // name → id
-  for (const s of skills) skillByName.set(s.name.toLowerCase(), s.id);
+  const skillIds = new Set<string>();
+  for (const s of skills) {
+    skillByName.set(s.name.toLowerCase(), s.id);
+    skillIds.add(s.id);
+  }
 
   // Behavioral edges from PMI
   for (const [aId, targets] of Object.entries(pmi.scores)) {
@@ -103,7 +107,8 @@ export function buildEdgeTable(
   // Declared edges from depends_on and references
   for (const skill of skills) {
     for (const dep of skill.depends_on ?? []) {
-      const targetId = skillByName.get(dep.toLowerCase());
+      // depends_on holds ids; fall back to a name match for pre-migration data.
+      const targetId = skillIds.has(dep) ? dep : skillByName.get(dep.toLowerCase());
       if (!targetId || targetId === skill.id) continue;
       const key = `depends:${skill.id}→${targetId}`;
       if (seen.has(key)) continue;

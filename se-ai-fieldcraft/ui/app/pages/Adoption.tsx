@@ -4,9 +4,11 @@ import {
   backfillUsageFromHistory,
   listSkills,
   loadDownloadEvents,
+  loadGraphCentrality,
   loadUsageEvents,
   type DownloadEvent,
   type Skill,
+  type StoredCentrality,
   type UsageEvent,
 } from "../../lib/storage";
 import {
@@ -83,6 +85,7 @@ export const AdoptionPage = () => {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [usage, setUsage] = useState<UsageEvent[]>([]);
   const [downloads, setDownloads] = useState<DownloadEvent[]>([]);
+  const [centrality, setCentrality] = useState<StoredCentrality | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -90,10 +93,16 @@ export const AdoptionPage = () => {
     void (async () => {
       try {
         await backfillUsageFromHistory();
-        const [s, u, d] = await Promise.all([listSkills(), loadUsageEvents(), loadDownloadEvents()]);
+        const [s, u, d, c] = await Promise.all([
+          listSkills(),
+          loadUsageEvents(),
+          loadDownloadEvents(),
+          loadGraphCentrality(),
+        ]);
         setSkills(s);
         setUsage(u);
         setDownloads(d);
+        setCentrality(c);
       } catch (e) {
         setError(String(e));
       } finally {
@@ -106,6 +115,15 @@ export const AdoptionPage = () => {
   const neverUsed = useMemo(() => neverUsedSkills(skills, usage), [skills, usage]);
   const mostUsed = useMemo(() => mostUsedSkills(skills, usage, 10), [skills, usage]);
   const gap = useMemo(() => downloadedNeverUsed(skills, usage, downloads), [skills, usage, downloads]);
+  const keystones = useMemo(() => {
+    if (!centrality) return [];
+    const byId = new Map(skills.map((s) => [s.id, s]));
+    return Object.entries(centrality.scores)
+      .map(([id, sc]) => ({ skill: byId.get(id), score: sc.score }))
+      .filter((r): r is { skill: Skill; score: number } => !!r.skill && r.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 10);
+  }, [centrality, skills]);
 
   return (
     <div
@@ -141,6 +159,19 @@ export const AdoptionPage = () => {
             />
             <Kpi label="Avg quality" value={`${summary.avgQuality}/100`} accent="#BEDF2A" />
           </div>
+
+          <Panel title="Keystone skills" accentColor="#6F2DA8">
+            <span style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>
+              Structurally central in the topology graph — high influence and bridge skills whose
+              removal would fragment the catalog. {keystones.length === 0 && "Recompute the graph on the Topology page to populate this."}
+            </span>
+            <SkillList
+              rows={keystones.map((k) => ({ skill: k.skill, count: Math.round(k.score * 100) }))}
+              empty="No keystone scores yet — recompute the graph on Topology."
+              countLabel="keystone score"
+              countColor="#9C67D7"
+            />
+          </Panel>
 
           <Panel title="Most referenced" accentColor="#73BE28">
             <span style={{ fontSize: 12, color: "var(--dt-color-text-secondary)" }}>

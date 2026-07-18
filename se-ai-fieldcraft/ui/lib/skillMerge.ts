@@ -45,25 +45,25 @@ export function mergeSkills(survivor: Skill, removed: Skill, picks: MergePicks):
   };
 }
 
-// After a merge, any OTHER skill that named the removed skill in its depends_on
-// or references gets that name rewritten to the survivor's name. Returns only the
-// skills that actually changed (so the caller patches the minimum set). Skips the
-// survivor and removed skills themselves. If the survivor's name is already
-// present alongside the removed one, the removed entry is dropped (dedup).
+// After a merge, any OTHER skill that referenced the removed skill's id in its
+// depends_on gets it rewritten to the survivor's id. Returns only the skills that
+// actually changed (so the caller patches the minimum set). Skips the survivor and
+// removed skills themselves. If the survivor's id is already present alongside the
+// removed one, the removed entry is dropped (dedup).
 export function repointDependents(
   allSkills: Skill[],
-  removedName: string,
-  survivorName: string
+  removedId: string,
+  survivorId: string
 ): Skill[] {
   const changed: Skill[] = [];
   for (const s of allSkills) {
-    if (s.name === removedName || s.name === survivorName) continue;
+    if (s.id === removedId || s.id === survivorId) continue;
 
     const deps = s.depends_on ?? [];
-    if (!deps.includes(removedName)) continue;
+    if (!deps.includes(removedId)) continue;
 
     const repointed = deps
-      .map((d) => (d === removedName ? survivorName : d))
+      .map((d) => (d === removedId ? survivorId : d))
       .filter((d, i, arr) => arr.indexOf(d) === i); // dedup
     changed.push({ ...s, depends_on: repointed });
   }

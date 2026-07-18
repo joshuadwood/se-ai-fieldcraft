@@ -36,6 +36,8 @@ import { MergeSkillsModal } from "../components/MergeSkillsModal";
 import { computeSkillQuality } from "../../lib/skillQuality";
 import { similarSkillsFor } from "../../lib/skillSimilarity";
 import { mergeSkills, repointDependents, type MergePicks } from "../../lib/skillMerge";
+import { dependencyLabel, namesToIds, resolveDependency } from "../../lib/skillRefs";
+import { detectCycles } from "../../lib/depGraph";
 
 const CHIP_BASE: React.CSSProperties = {
   display: "inline-block",
@@ -151,7 +153,7 @@ export const SkillDetailsPage = () => {
         token_weight: tokenWeight,
         tool_targets: toolTargets,
         context_triggers: triggers,
-        depends_on: deps,
+        depends_on: namesToIds(deps, catalog),
       });
       setSkill(patched);
     } catch (e) {
@@ -224,7 +226,7 @@ export const SkillDetailsPage = () => {
       await patchSkill(merged);
       // Repoint any other skill that depended on the removed one, so the merge
       // doesn't manufacture broken dependencies.
-      const dependents = repointDependents(allSkills, removed.name, survivor.name);
+      const dependents = repointDependents(allSkills, removed.id, survivor.id);
       for (const dep of dependents) await patchSkill(dep);
       await deleteSkill(removed.id);
       // Land on the survivor: reload it and the catalog.
@@ -263,6 +265,11 @@ export const SkillDetailsPage = () => {
     () => (skill ? similarSkillsFor(skill.id, catalogForAnalysis) : []),
     [skill, catalogForAnalysis]
   );
+  // The dependency cycle this skill participates in, if any (a design smell).
+  const dependencyCycle = useMemo(() => {
+    if (!skill) return null;
+    return detectCycles(catalogForAnalysis).find((c) => c.includes(skill.id)) ?? null;
+  }, [skill, catalogForAnalysis]);
 
   return (
     <Flex flexDirection="column" padding={24} gap={20}>
@@ -275,7 +282,7 @@ export const SkillDetailsPage = () => {
         </Heading>
         {skill && (
           <Button variant="default" onClick={() => {
-            downloadSkillZip(skill);
+            downloadSkillZip(skill, allSkills);
             setDownloadEvents((prev) => [...prev, { skillId: skill.id, timestamp: new Date().toISOString() }]);
           }}>
             ↓ Download ZIP
@@ -392,9 +399,18 @@ export const SkillDetailsPage = () => {
             <FieldRow label="depends_on">
               {(displaySkill.depends_on?.length ?? 0) > 0 ? (
                 <div>
-                  {displaySkill.depends_on!.map((name) => (
-                    <Chip key={name} label={name} color="#73BE28" />
-                  ))}
+                  {displaySkill.depends_on!.map((dep) => {
+                    const target = resolveDependency(dep, catalogForAnalysis);
+                    return target ? (
+                      <Link key={dep} to={`/skills/${target.id}`} style={{ textDecoration: "none" }}>
+                        <Chip label={target.name} color="#73BE28" />
+                      </Link>
+                    ) : (
+                      <span key={dep} title={`No skill found for "${dependencyLabel(dep, catalogForAnalysis)}" in the catalog`}>
+                        <Chip label={`⚠ ${dependencyLabel(dep, catalogForAnalysis)}`} color="#E0A800" />
+                      </span>
+                    );
+                  })}
                 </div>
               ) : (
                 <Text color="secondary" style={{ fontSize: 12 }}>
@@ -488,6 +504,19 @@ export const SkillDetailsPage = () => {
                 </Text>
                 {improveError && (
                   <Text color="critical" style={{ fontSize: 12 }}>{improveError}</Text>
+                )}
+                {dependencyCycle && (
+                  <div style={{ background: "rgba(224, 168, 0, 0.08)", border: "1px solid #E0A80055", borderRadius: 6, padding: "8px 12px" }}>
+                    <Text style={{ fontSize: 12, color: "#E0A800" }}>
+                      ⚠ Dependency cycle:{" "}
+                      {dependencyCycle
+                        .map((cid) => catalogForAnalysis.find((s) => s.id === cid)?.name ?? cid)
+                        .join(" → ")}
+                      {" → "}
+                      {catalogForAnalysis.find((s) => s.id === dependencyCycle[0])?.name ?? dependencyCycle[0]}
+                      . Dependencies should form an acyclic graph — consider breaking one link.
+                    </Text>
+                  </div>
                 )}
                 {quality.checks.map((c) => (
                   <FieldRow key={c.id} label={c.label}>

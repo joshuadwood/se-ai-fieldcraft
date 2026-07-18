@@ -1,4 +1,5 @@
 import type { Skill, StoredGraphEdge } from "./storage";
+import { transitiveDeps } from "./depGraph";
 
 // ── Feature 1: "Used together" suggestions ────────────────────────────────────
 // Given the skills already referenced in a prompt, surface catalog skills that
@@ -59,8 +60,9 @@ export function suggestRelatedSkills(
 }
 
 // ── Feature 2: Dependency-completeness check ──────────────────────────────────
-// For every referenced skill, its declared depends_on targets that exist in the
-// catalog but aren't themselves referenced — the silent gap in a CLAUDE.md.
+// For every referenced skill, its full transitive depends_on closure that exists
+// in the catalog but isn't referenced — the silent gap in a CLAUDE.md. Transitive
+// so "Add all" pulls a dependency's own dependencies too.
 
 export interface MissingDependency {
   missing: Skill;
@@ -69,20 +71,21 @@ export interface MissingDependency {
 
 export function findMissingDependencies(referencedIds: string[], skills: Skill[]): MissingDependency[] {
   const refSet = new Set(referencedIds);
-  const byName = new Map(skills.map((s) => [s.name.toLowerCase(), s]));
+  const byId = new Map(skills.map((s) => [s.id, s]));
   const byMissingId = new Map<string, { missing: Skill; requiredBy: Skill[] }>();
 
   for (const id of referencedIds) {
-    const skill = skills.find((s) => s.id === id);
+    const skill = byId.get(id);
     if (!skill) continue;
-    for (const depName of skill.depends_on ?? []) {
-      const dep = byName.get(depName.toLowerCase());
-      if (!dep || refSet.has(dep.id) || dep.id === skill.id) continue; // unknown, already in, or self
-      const entry = byMissingId.get(dep.id);
+    for (const depId of transitiveDeps(skill.id, skills)) {
+      if (refSet.has(depId) || depId === skill.id) continue; // already in, or self
+      const depSkill = byId.get(depId);
+      if (!depSkill) continue;
+      const entry = byMissingId.get(depSkill.id);
       if (entry) {
         if (!entry.requiredBy.some((s) => s.id === skill.id)) entry.requiredBy.push(skill);
       } else {
-        byMissingId.set(dep.id, { missing: dep, requiredBy: [skill] });
+        byMissingId.set(depSkill.id, { missing: depSkill, requiredBy: [skill] });
       }
     }
   }

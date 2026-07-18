@@ -29,6 +29,7 @@ import {
 } from "../../lib/anthropicEnrich";
 import { extractSkillIdsFromSections } from "../../lib/graphCompute";
 import { suggestRelatedSkills, findMissingDependencies } from "../../lib/promptCompose";
+import { resolveDependency } from "../../lib/skillRefs";
 import { STARTER_SECTIONS } from "../../lib/starterPrompt";
 import { onCommand } from "../../lib/commandBus";
 import { PromptDiffModal } from "../components/PromptDiffModal";
@@ -1235,17 +1236,17 @@ export const SystemPromptPage = () => {
         }
       }
 
-      // Depends-on — look up each dep name in skillsTable to get its description
+      // Depends-on — resolve each dep (id, or pre-migration name) to its skill for the description
       const deps = skill.depends_on ?? [];
       if (deps.length > 0) {
-        const byName = new Map(skillsTable.map((s) => [s.name.toLowerCase(), s]));
         lines.push(
           `  This skill depends on these other skills as relational knowledge:`
         );
-        for (const depName of deps) {
-          const dep = byName.get(depName.toLowerCase());
-          const desc = dep?.description ?? dep?.summary ?? "";
-          lines.push(desc ? `  -- \`${depName}\` — ${desc}` : `  -- \`${depName}\``);
+        for (const dep of deps) {
+          const depSkill = resolveDependency(dep, skillsTable);
+          const label = depSkill?.name ?? dep;
+          const desc = depSkill?.description ?? depSkill?.summary ?? "";
+          lines.push(desc ? `  -- \`${label}\` — ${desc}` : `  -- \`${label}\``);
         }
       }
 

@@ -69,34 +69,34 @@ describe("mergeSkills", () => {
 });
 
 describe("repointDependents", () => {
-  it("rewrites the removed name to the survivor name in other skills' depends_on", () => {
+  it("rewrites the removed id to the survivor id in other skills' depends_on", () => {
     const others = [
-      skill({ id: "1", name: "consumer", depends_on: ["azure-redis-dup", "other"] }),
-      skill({ id: "2", name: "unrelated", depends_on: ["other"] }),
+      skill({ id: "1", name: "consumer", depends_on: ["id-dup", "id-other"] }),
+      skill({ id: "2", name: "unrelated", depends_on: ["id-other"] }),
     ];
-    const changed = repointDependents(others, "azure-redis-dup", "azure-redis");
+    const changed = repointDependents(others, "id-dup", "id-surv");
     expect(changed).toHaveLength(1);
     expect(changed[0].id).toBe("1");
-    expect(changed[0].depends_on).toEqual(["azure-redis", "other"]);
+    expect(changed[0].depends_on).toEqual(["id-surv", "id-other"]);
   });
 
   it("dedups when a skill already depends on the survivor", () => {
-    const others = [skill({ id: "1", name: "consumer", depends_on: ["azure-redis", "azure-redis-dup"] })];
-    const changed = repointDependents(others, "azure-redis-dup", "azure-redis");
-    expect(changed[0].depends_on).toEqual(["azure-redis"]);
+    const others = [skill({ id: "1", name: "consumer", depends_on: ["id-surv", "id-dup"] })];
+    const changed = repointDependents(others, "id-dup", "id-surv");
+    expect(changed[0].depends_on).toEqual(["id-surv"]);
   });
 
   it("skips the survivor and removed skills themselves", () => {
     const all = [
-      skill({ id: "surv", name: "azure-redis", depends_on: ["azure-redis-dup"] }),
-      skill({ id: "rem", name: "azure-redis-dup", depends_on: [] }),
+      skill({ id: "id-surv", name: "azure-redis", depends_on: ["id-dup"] }),
+      skill({ id: "id-dup", name: "azure-redis-dup", depends_on: [] }),
     ];
-    const changed = repointDependents(all, "azure-redis-dup", "azure-redis");
+    const changed = repointDependents(all, "id-dup", "id-surv");
     expect(changed).toHaveLength(0);
   });
 
   it("returns an empty array when nothing referenced the removed skill", () => {
-    const others = [skill({ id: "1", name: "consumer", depends_on: ["something-else"] })];
-    expect(repointDependents(others, "azure-redis-dup", "azure-redis")).toEqual([]);
+    const others = [skill({ id: "1", name: "consumer", depends_on: ["id-something-else"] })];
+    expect(repointDependents(others, "id-dup", "id-surv")).toEqual([]);
   });
 });

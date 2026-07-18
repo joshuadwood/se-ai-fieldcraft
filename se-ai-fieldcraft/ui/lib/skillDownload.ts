@@ -1,8 +1,9 @@
 import JSZip from "jszip";
 import { type Skill, recordDownload, recordDownloads } from "./storage";
 import { computeTokenWeight } from "./skillParser";
+import { dependencyLabel } from "./skillRefs";
 
-export function buildReadme(skill: Skill): string {
+export function buildReadme(skill: Skill, allSkills: Skill[] = []): string {
   const tw = skill.token_weight ?? computeTokenWeight(skill.content);
   const lines: string[] = [
     `# ${skill.name}`,
@@ -35,7 +36,7 @@ export function buildReadme(skill: Skill): string {
 
   if ((skill.depends_on ?? []).length > 0) {
     lines.push("", "## Dependencies", "");
-    for (const dep of skill.depends_on!) lines.push(`- ${dep}`);
+    for (const dep of skill.depends_on!) lines.push(`- ${dependencyLabel(dep, allSkills)}`);
   }
 
   if ((skill.context_triggers ?? []).length > 0) {
@@ -51,12 +52,12 @@ export function buildReadme(skill: Skill): string {
   return lines.join("\n");
 }
 
-export async function downloadSkillZip(skill: Skill): Promise<void> {
+export async function downloadSkillZip(skill: Skill, allSkills: Skill[] = []): Promise<void> {
   const zip = new JSZip();
   const folder = zip.folder(skill.name)!;
 
   folder.file("SKILL.md", skill.content);
-  folder.file("README.md", buildReadme(skill));
+  folder.file("README.md", buildReadme(skill, allSkills));
 
   if ((skill.references ?? []).length > 0) {
     const refs = folder.folder("references")!;
@@ -85,7 +86,7 @@ export async function downloadAllSkillsZip(
     const skill = skills[i];
     const folder = zip.folder(skill.name)!;
     folder.file("SKILL.md", skill.content);
-    folder.file("README.md", buildReadme(skill));
+    folder.file("README.md", buildReadme(skill, skills));
     if ((skill.references ?? []).length > 0) {
       const refs = folder.folder("references")!;
       for (const ref of skill.references!) {

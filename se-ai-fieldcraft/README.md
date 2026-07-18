@@ -2,7 +2,7 @@
 
 A Dynatrace **Strato** app for building a library of AI **skills** and **system prompts**. It catalogs Claude `SKILL.md` files, enriches them with AI‑computed context triggers and dependencies, visualizes how they relate to one another as a topology graph, and composes downloadable `CLAUDE.md` system prompts from reusable sections. All data is persisted on the Dynatrace platform via the Document API.
 
-**Current version:** `v0.30.0`
+**Current version:** `v0.31.0`
 **App ID:** `my.se.ai.fieldcraft` · **Environment:** `https://qof78400.apps.dynatrace.com/`
 
 > ⚠️ **Disclaimer:** field developed, not supported by Dynatrace. Use at your own risk.
@@ -84,6 +84,8 @@ Configure sources, categories, platforms, DT platform & Anthropic credentials, d
 - **One‑click Improve** — when a skill fails a text‑fixable quality check, an **Improve** button asks Anthropic to draft the missing pieces (tighter description, `USE FOR` / `DO NOT USE FOR` guidance, more triggers). Each part is shown as a reviewable diff with per‑part accept toggles before it's saved (bumping the version, so it's reversible from history).
 - **Overlap detection** — near‑duplicate skills (high lexical overlap of name/description/triggers) are flagged with a `⧉` count on the card and a "Similar skills" list on the detail page, so consolidation candidates surface before the catalog rots.
 - **Merge** — from the "Similar skills" list, merge a near‑duplicate into the current skill: pick the winning value field‑by‑field, choose which skill survives (keeping its id and history), and the other is deleted while any dependants are automatically repointed to the survivor.
+- **Referential‑integrity dependencies** — `depends_on` is stored by skill **id**, not name, so renaming a skill can't silently orphan the skills that depend on it. Dependency chips resolve to each skill's current name and link to it; genuinely missing ones show a broken‑reference warning. A one‑time upgrade‑on‑read migration converts any pre‑existing name‑based dependencies, preserving unresolved names for the warning.
+- **Dependency‑cycle detection** — `depends_on` should be acyclic. If a skill participates in a cycle (A → B → A), the detail page flags it with the full cycle path; the Topology page can highlight all cycle members.
 - **Needs‑attention strip** — flags skills that are actively used in prompts but haven't been updated in 30+ days, with quick links to each and a "Review stale" shortcut; connects the usage KPI to concrete hygiene action.
 - **Filtering** — by source, category, platform, tool target, dependency, time range, token weight (slider), staleness, and favorites; plus full‑text search.
 - **Per‑card actions** — pin/favorite, toggle visibility (Private ↔ Shared with tenant), inline category edit, view, delete, and clickable `depends_on` links that scroll to the target card.
@@ -96,7 +98,7 @@ Configure sources, categories, platforms, DT platform & Anthropic credentials, d
 - **Skill references** — a picker (filter by source/category, multi‑select) inserts skills as markdown with their path, context triggers, references, and dependencies expanded.
 - **AI recommendations** — "Make recommendation" analyzes your **Tasks** section and suggests the top skills with a reason; optional auto‑recommend fires as you type (when enabled and an Anthropic key is set).
 - **Used‑together suggestions** — a "Skills often used together" strip surfaces catalog skills related (by the topology graph's co‑occurrence, depends, and reference edges) to what you've already referenced, each a one‑click add — turning the graph from a passive view into a compose‑time assistant.
-- **Dependency‑completeness check** — a "Missing dependencies" warning lists any `depends_on` targets of referenced skills that aren't themselves in the prompt, with per‑skill and "Add all" buttons.
+- **Dependency‑completeness check** — a "Missing dependencies" warning lists the full **transitive** `depends_on` closure of referenced skills that isn't itself in the prompt (so "Add all" pulls a dependency's own dependencies too), with per‑skill and "Add all" buttons.
 - **Token‑budget meter** — the header shows the assembled prompt's approximate token cost with a fill bar against a soft budget, warning as it grows (skills you reference are inlined as text and count against every turn).
 - **History** — save prompts to a rolling history (up to 50), load or delete any entry, versioned `v1, v2, …`.
 - **Prompt diff** — for any saved prompt with an earlier version of the same name, a "Diff" button opens a section‑by‑section comparison (added / removed / changed) with an LCS line‑level diff of changed section content.
@@ -109,12 +111,14 @@ Configure sources, categories, platforms, DT platform & Anthropic credentials, d
 - **Focus mode** isolates a node and its neighbors; **facets** panel filters the skill set; an **inspector** panel shows per‑skill metadata (tokens, avg PMI, prompt uses, edge counts, persistence rate) and top edges.
 - **Toolbar** — PMI threshold slider, edge‑type toggles, category/source filters, node search, show‑isolated toggle.
 - **Clusters band** — the connected‑component clusters computed at recompute time are listed as chips; selecting one highlights its member nodes (and dims the rest) on the graph, and each cluster can be renamed.
+- **Keystone centrality** — recompute also scores each skill's structural importance (PageRank for influence + betweenness for bridge skills whose removal would fragment the catalog); the inspector shows a per‑skill keystone score.
+- **Dependency cycles** — a `⚠ N dependency cycles` chip highlights every skill caught in a `depends_on` cycle.
 - **Seed Prompt** — jump straight to the System Prompt builder pre‑loaded with a skill.
 - Zoom / fit controls, a minimap, and node positions persisted to `localStorage`.
 
 ### Adoption
 - A dedicated tab that turns the usage/download event streams into curation signals: KPIs for total skills, **never used**, **adoption gap** (downloaded but never referenced), the **most‑used** skill, and **average quality**.
-- Three lists — **Most referenced** (by prompt uses), **Adoption gap** (downloaded, never used), and **Never used** (candidates for review or removal) — each linking to the skill's detail page.
+- Four lists — **Keystone skills** (structurally central, from the Topology graph's centrality scores), **Most referenced** (by prompt uses), **Adoption gap** (downloaded, never used), and **Never used** (candidates for review or removal) — each linking to the skill's detail page.
 
 ### Settings
 Organized into a left rail with a sticky save bar (unsaved‑change tracking per section):
@@ -193,7 +197,9 @@ A legacy all‑in‑one `skills` blob is auto‑migrated to per‑skill document
 | `skill-downloads` | `se-ai-fieldcraft` | Download events `{ skillId, timestamp }[]` |
 | `graph-edges` | `se-ai-fieldcraft` | Computed topology edges |
 | `graph-clusters` | `se-ai-fieldcraft` | Detected skill clusters |
+| `graph-centrality` | `se-ai-fieldcraft` | Keystone scores `{ scores, computed_at }` |
 | `cooccurrence-matrix` | `se-ai-fieldcraft` | Skill co‑occurrence counts + frequencies |
+| `depends-on-id-migration` | `se-ai-fieldcraft` | One‑time marker: `depends_on` names→ids migration done |
 | *(watcher assets)* | `se-ai-fieldcraft-binary` | `skill_watcher` binaries and config template |
 
 Download tracking is batched: `recordDownloads(ids[])` reads once, appends all events, and writes once — O(1) API calls regardless of how many skills were downloaded.

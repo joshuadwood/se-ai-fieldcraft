@@ -33,6 +33,7 @@ import { onCommand } from "../../lib/commandBus";
 import { useIsMobile } from "../../lib/useMediaQuery";
 import { computeSkillQuality } from "../../lib/skillQuality";
 import { computeOverlaps } from "../../lib/skillSimilarity";
+import { namesToIds } from "../../lib/skillRefs";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 const SOURCE_DOT_COLORS: Record<string, string> = {
@@ -697,7 +698,8 @@ function SkillCard({
   categoryColor,
   categories,
   platforms,
-  skillsByName,
+  depResolver,
+  allSkills,
   selected,
   onSelect,
   onPinToggle,
@@ -717,7 +719,8 @@ function SkillCard({
   categoryColor: string;
   categories: string[];
   platforms: string[];
-  skillsByName: Map<string, string>;
+  depResolver: Map<string, { id: string; name: string }>;
+  allSkills: Skill[];
   selected: boolean;
   onSelect: (id: string, checked: boolean) => void;
   onPinToggle: (id: string, pinned: boolean) => void;
@@ -999,14 +1002,14 @@ function SkillCard({
               Depends
             </span>
             {skill.depends_on!.map((dep) => {
-              const depId = skillsByName.get(dep);
-              return depId ? (
+              const target = depResolver.get(dep) ?? depResolver.get(dep.toLowerCase());
+              return target ? (
                 <a
                   key={dep}
-                  href={`#skill-${depId}`}
+                  href={`#skill-${target.id}`}
                   onClick={(e) => {
                     e.preventDefault();
-                    document.getElementById(`skill-${depId}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+                    document.getElementById(`skill-${target.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
                   }}
                   style={{
                     fontSize: 11,
@@ -1019,12 +1022,12 @@ function SkillCard({
                     cursor: "pointer",
                   }}
                 >
-                  {dep}
+                  {target.name}
                 </a>
               ) : (
                 <span
                   key={dep}
-                  title={`No skill named "${dep}" found in the catalog`}
+                  title={`No skill found for "${dep}" in the catalog`}
                   style={{
                     fontSize: 11,
                     padding: "2px 7px",
@@ -1126,7 +1129,7 @@ function SkillCard({
             </button>
             <button
               onClick={() => {
-                downloadSkillZip(skill);
+                downloadSkillZip(skill, allSkills);
                 onDownload(skill.id);
               }}
               style={{
@@ -1512,7 +1515,7 @@ export const SkillsPage = () => {
                 enrichContextTriggers(text, enrichConfig),
                 enrichDependsOn(text, existingNames, enrichConfig),
               ]);
-              await patchSkill({ ...saved, context_triggers: triggers, depends_on: deps });
+              await patchSkill({ ...saved, context_triggers: triggers, depends_on: namesToIds(deps, skills) });
             } catch (e) {
               log(`enrichment failed for ${parsed.name}: ${String(e)}`);
             }
@@ -1683,7 +1686,7 @@ export const SkillsPage = () => {
           enrichContextTriggers(skill.content, enrichConfig),
           enrichDependsOn(skill.content, existingNames, enrichConfig),
         ]);
-        const patched = await patchSkill({ ...skill, context_triggers: triggers, depends_on: deps });
+        const patched = await patchSkill({ ...skill, context_triggers: triggers, depends_on: namesToIds(deps, skills) });
         setSkills((prev) => prev.map((s) => s.id === skill.id ? patched : s));
         succeeded++;
       } catch (e) {
@@ -1802,15 +1805,35 @@ export const SkillsPage = () => {
     return Array.from(t).sort();
   }, [skills]);
 
+  // Distinct depends_on entries as { value: stored id/name, label: current name }.
+  // The dropdown shows the resolved name; the filter still matches the stored value.
   const allDependencies = useMemo(() => {
-    const d = new Set<string>();
-    for (const s of skills) for (const x of (s.depends_on ?? [])) d.add(x);
-    return Array.from(d).sort();
+    const byName = new Map<string, { id: string; name: string }>();
+    for (const s of skills) {
+      byName.set(s.id, { id: s.id, name: s.name });
+      byName.set(s.name.toLowerCase(), { id: s.id, name: s.name });
+    }
+    const seen = new Map<string, string>(); // value → label
+    for (const s of skills) {
+      for (const x of s.depends_on ?? []) {
+        if (seen.has(x)) continue;
+        const target = byName.get(x) ?? byName.get(x.toLowerCase());
+        seen.set(x, target?.name ?? x);
+      }
+    }
+    return Array.from(seen.entries())
+      .map(([value, label]) => ({ value, label }))
+      .sort((a, b) => a.label.localeCompare(b.label));
   }, [skills]);
 
-  const skillsByName = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const s of skills) m.set(s.name, s.id);
+  // Resolves a depends_on entry (an id, or a pre-migration name) to the current
+  // skill, keyed by both id and lowercased name.
+  const depResolver = useMemo(() => {
+    const m = new Map<string, { id: string; name: string }>();
+    for (const s of skills) {
+      m.set(s.id, { id: s.id, name: s.name });
+      m.set(s.name.toLowerCase(), { id: s.id, name: s.name });
+    }
     return m;
   }, [skills]);
 
@@ -1993,7 +2016,7 @@ export const SkillsPage = () => {
         <ChipDropdown
           label="Dependency"
           value={filterDependency}
-          options={[{ value: "all", label: "Any dep" }, ...allDependencies.map((d) => ({ value: d, label: d }))]}
+          options={[{ value: "all", label: "Any dep" }, ...allDependencies]}
           onChange={(v) => { setFilterDependency(v); if (v === "all") setActiveExtras((s) => { const ns = new Set(s); ns.delete("dependency"); return ns; }); }}
           active={filterDependency !== "all"}
         />
@@ -2493,7 +2516,8 @@ export const SkillsPage = () => {
               categoryColor={categoryColorMap.get(skill.category ?? "Uncategorized") ?? "var(--fg-mute)"}
               categories={allCategoryNames}
               platforms={allPlatforms}
-              skillsByName={skillsByName}
+              depResolver={depResolver}
+              allSkills={skills}
               selected={selectedIds.has(skill.id)}
               onSelect={handleSelect}
               onPinToggle={handlePinToggle}

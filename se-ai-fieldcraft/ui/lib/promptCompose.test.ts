@@ -74,6 +74,20 @@ describe("findMissingDependencies", () => {
     expect(out[0].requiredBy.map((s) => s.id)).toEqual(["a"]);
   });
 
+  it("flags an id-based dependency (post-migration format)", () => {
+    const a = skill({ id: "a", name: "alpha", depends_on: ["c"] });
+    const out = findMissingDependencies(["a"], [a, B, C]);
+    expect(out).toHaveLength(1);
+    expect(out[0].missing.id).toBe("c");
+  });
+
+  it("pulls the full transitive closure (a → b → c) when only a is referenced", () => {
+    const a = skill({ id: "a", name: "alpha", depends_on: ["b"] });
+    const b = skill({ id: "b", name: "beta", depends_on: ["c"] });
+    const out = findMissingDependencies(["a"], [a, b, C]);
+    expect(out.map((m) => m.missing.id).sort()).toEqual(["b", "c"]);
+  });
+
   it("does not flag a dependency that is already referenced", () => {
     const a = skill({ id: "a", name: "alpha", depends_on: ["gamma"] });
     expect(findMissingDependencies(["a", "c"], [a, B, C])).toEqual([]);

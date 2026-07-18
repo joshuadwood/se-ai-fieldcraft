@@ -1,4 +1,5 @@
 import { documentsClient } from "@dynatrace-sdk/client-document";
+import { remapDependsOnToIds } from "./skillRefs";
 
 export interface SkillReference {
   filename: string;  // e.g. "guide.md"
@@ -150,8 +151,10 @@ const DOC_NAME_PROMPT_DRAFT = "prompt-draft";
 const DOC_NAME_SETTINGS = "settings";
 const DOC_NAME_GRAPH_EDGES = "graph-edges";
 const DOC_NAME_GRAPH_CLUSTERS = "graph-clusters";
+const DOC_NAME_GRAPH_CENTRALITY = "graph-centrality";
 const DOC_NAME_COOCCURRENCE = "cooccurrence-matrix";
 const DOC_NAME_ANTHROPIC = "anthropic-credentials";
+const DOC_NAME_DEPENDS_MIGRATION = "depends-on-id-migration";
 
 // Blob documents that hold secrets (DT platform token lives in settings; the
 // Anthropic key in its own blob). These must NEVER be shared tenant-wide — bulk
@@ -345,9 +348,10 @@ export async function listSkills(): Promise<Skill[]> {
       }
     })
   );
-  return (skills.filter(Boolean) as Skill[]).sort((a, b) =>
+  const sorted = (skills.filter(Boolean) as Skill[]).sort((a, b) =>
     a.uploadedAt < b.uploadedAt ? 1 : -1
   );
+  return await migrateDependsOnToIdsIfNeeded(sorted);
 }
 
 export async function debugListAllDocuments(): Promise<
@@ -539,6 +543,54 @@ async function migrateLegacySkillsBundleIfPresent(): Promise<void> {
   } catch (e) {
     console.warn("[storage] Legacy skill bundle migration failed:", e);
   }
+}
+
+// One-time migration of depends_on from names to ids (referential integrity so a
+// rename can't orphan a dependency). Runs at most once, guarded by a marker blob;
+// persists only the skills whose depends_on actually changed, without bumping the
+// version (it's a format migration, not a user edit). Returns the in-memory
+// migrated skills so the first load already reflects ids. Unresolved names are
+// preserved — the read path still resolves those by name for transition safety.
+async function migrateDependsOnToIdsIfNeeded(skills: Skill[]): Promise<Skill[]> {
+  // Nothing to migrate on an empty catalog — and don't set the marker prematurely,
+  // so the migration still runs once real skills exist.
+  if (skills.length === 0) return skills;
+
+  let marker: { done: boolean };
+  try {
+    marker = await readBlob<{ done: boolean }>(DOC_NAME_DEPENDS_MIGRATION, { done: false });
+  } catch {
+    return skills;
+  }
+  if (marker.done) return skills;
+
+  const { skills: remapped, changedIds } = remapDependsOnToIds(skills);
+  const byId = new Map(remapped.map((s) => [s.id, s]));
+  for (const id of changedIds) {
+    const updated = byId.get(id);
+    if (!updated) continue;
+    try {
+      const meta = await documentsClient.getDocumentMetadata({ id });
+      const blob = new Blob([JSON.stringify(updated)], { type: "application/json" });
+      await documentsClient.updateDocumentContent({
+        id,
+        optimisticLockingVersion: meta.version,
+        body: { content: blob },
+      });
+    } catch (e) {
+      // Non-fatal: the read path resolves names too, so a failed write still works.
+      console.warn(`[storage] depends_on → id migration failed for ${id}:`, e);
+    }
+  }
+  try {
+    await writeBlob(DOC_NAME_DEPENDS_MIGRATION, { done: true });
+  } catch (e) {
+    console.warn("[storage] could not set depends_on migration marker:", e);
+  }
+  if (changedIds.size > 0) {
+    console.info(`[storage] Migrated depends_on → ids for ${changedIds.size} skill(s).`);
+  }
+  return remapped;
 }
 
 // ── Prompts (singleton blob) ──────────────────────────────────────────────────
@@ -761,6 +813,25 @@ export async function loadCooccurrenceMatrix(): Promise<CooccurrenceMatrix | nul
 }
 export async function saveCooccurrenceMatrix(data: CooccurrenceMatrix): Promise<void> {
   return writeBlob(DOC_NAME_COOCCURRENCE, data);
+}
+
+// ── Graph centrality (keystone skills) ────────────────────────────────────────
+export interface CentralityScore {
+  pageRank: number;
+  betweenness: number;
+  score: number;
+}
+export interface StoredCentrality {
+  scores: Record<string, CentralityScore>;
+  computed_at: string;
+}
+
+export async function loadGraphCentrality(): Promise<StoredCentrality | null> {
+  try { return await readBlob<StoredCentrality | null>(DOC_NAME_GRAPH_CENTRALITY, null); }
+  catch { return null; }
+}
+export async function saveGraphCentrality(data: StoredCentrality): Promise<void> {
+  return writeBlob(DOC_NAME_GRAPH_CENTRALITY, data);
 }
 
 export async function renameCluster(clusterId: string, name: string): Promise<void> {

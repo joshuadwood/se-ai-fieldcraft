@@ -13,12 +13,18 @@ import {
   saveGraphClusters,
   renameCluster,
   saveCooccurrenceMatrix,
+  loadGraphCentrality,
+  saveGraphCentrality,
   backfillUsageFromHistory,
   loadUsageEvents,
   type Skill,
   type StoredGraphEdge,
   type StoredCluster,
+  type StoredCentrality,
+  type CentralityScore,
 } from "../../lib/storage";
+import { keystoneSkills } from "../../lib/graphCentrality";
+import { detectCycles } from "../../lib/depGraph";
 import {
   buildCooccurrenceMatrix,
   computePMI,
@@ -538,6 +544,7 @@ function Inspector({
   skills,
   persistCounts,
   usageCounts,
+  centrality,
   totalPrompts,
   onFocus,
   onSeedPrompt,
@@ -547,6 +554,7 @@ function Inspector({
   skills: Skill[];
   persistCounts: Record<string, number>;
   usageCounts: Record<string, number>;
+  centrality: Record<string, CentralityScore>;
   totalPrompts: number;
   onFocus: (id: string) => void;
   onSeedPrompt: (ids: string[]) => void;
@@ -658,6 +666,7 @@ function Inspector({
           <span style={inspSectionLabelStyle}>Metadata</span>
           <InspRow k="Tokens" v={skill.token_weight ? skill.token_weight.toLocaleString() : "—"} />
           <InspRow k="Avg PMI" v={avgPmi > 0 ? avgPmi.toFixed(2) : "—"} />
+          <InspRow k="Keystone" v={centrality[skill.id] ? `${Math.round(centrality[skill.id].score * 100)}%` : "—"} />
           <InspRow k="Prompt uses" v={String(usageCounts[skill.id] ?? 0)} />
           <InspRow k="Edges" v={`${outgoing.length} out · ${incoming.length} in`} />
           <InspRow k="Persist" v={totalPrompts > 0 ? `${Math.round(persistRate * 100)}%` : "—"} />
@@ -1419,6 +1428,7 @@ export const TopologyPage = () => {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [graphEdges, setGraphEdges] = useState<StoredGraphEdge[]>([]);
   const [clusters, setClusters] = useState<StoredCluster[]>([]);
+  const [centrality, setCentrality] = useState<Record<string, CentralityScore>>({});
   const [persistCounts, setPersistCounts] = useState<Record<string, number>>({});
   const [usageCounts, setUsageCounts] = useState<Record<string, number>>({});
   const [totalPrompts, setTotalPrompts] = useState(0);
@@ -1458,13 +1468,23 @@ export const TopologyPage = () => {
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
   const [focusedSkillId, setFocusedSkillId] = useState<string | null>(null);
   const [selectedClusterId, setSelectedClusterId] = useState<string | null>(null);
+  const [cyclesHighlighted, setCyclesHighlighted] = useState(false);
 
-  // Members of the selected cluster — dims non-members and rings members on the canvas.
+  // Dependency cycles (a design smell) and the union of their member ids.
+  const dependencyCycles = useMemo(() => detectCycles(skills), [skills]);
+  const cycleMemberIds = useMemo(
+    () => new Set(dependencyCycles.flat()),
+    [dependencyCycles]
+  );
+
+  // Members of the selected cluster (or the cycle set, when that toggle is on) —
+  // dims non-members and rings members on the canvas. Cycles take precedence.
   const clusterHighlightIds = useMemo(() => {
+    if (cyclesHighlighted && cycleMemberIds.size > 0) return cycleMemberIds;
     if (!selectedClusterId) return null;
     const c = clusters.find((cl) => cl.cluster_id === selectedClusterId);
     return c ? new Set(c.skill_ids) : null;
-  }, [selectedClusterId, clusters]);
+  }, [cyclesHighlighted, cycleMemberIds, selectedClusterId, clusters]);
 
   const handleRenameCluster = useCallback(async (clusterId: string, currentName: string) => {
     const name = window.prompt("Rename cluster", currentName);
@@ -1491,7 +1511,13 @@ export const TopologyPage = () => {
       const coMatrix = buildCooccurrenceMatrix(loadedHistory);
       const pmi = computePMI(coMatrix);
       const edges = buildEdgeTable(loadedSkills, pmi, coMatrix);
-      const clusterResult = detectClusters(edges, loadedSkills.map((s) => s.id), pmiThreshold);
+      const skillIds = loadedSkills.map((s) => s.id);
+      const clusterResult = detectClusters(edges, skillIds, pmiThreshold);
+      const keystones = keystoneSkills(edges, skillIds, skillIds.length);
+      const centrality: StoredCentrality = {
+        scores: Object.fromEntries(keystones.map((k) => [k.id, { pageRank: k.pageRank, betweenness: k.betweenness, score: k.score }])),
+        computed_at: new Date().toISOString(),
+      };
 
       const counts: Record<string, number> = {};
       for (const entry of loadedHistory) {
@@ -1506,9 +1532,11 @@ export const TopologyPage = () => {
       await saveGraphEdges(edges);
       await saveGraphClusters(clusterResult);
       await saveCooccurrenceMatrix(coMatrix);
+      await saveGraphCentrality(centrality);
 
       setGraphEdges(edges);
       setClusters(clusterResult);
+      setCentrality(centrality.scores);
       setComputedAt(new Date().toISOString());
     },
     [pmiThreshold]
@@ -1520,16 +1548,18 @@ export const TopologyPage = () => {
     (async () => {
       try {
         setLoadingMsg("Loading skills…");
-        const [loadedSkills, loadedHistory, loadedEdges, loadedClusters, settings] = await Promise.all([
+        const [loadedSkills, loadedHistory, loadedEdges, loadedClusters, loadedCentrality, settings] = await Promise.all([
           listSkills(),
           loadPrompts(),
           loadGraphEdges(),
           loadGraphClusters(),
+          loadGraphCentrality(),
           loadSettings(),
         ]);
         if (cancelled) return;
 
         setSkills(loadedSkills);
+        if (loadedCentrality) setCentrality(loadedCentrality.scores);
         setPmiThreshold(settings.pmiThreshold ?? 0.4);
         setShowIsolated(settings.showIsolatedNodes ?? true);
 
@@ -1894,8 +1924,8 @@ export const TopologyPage = () => {
         </div>
       )}
 
-      {/* Clusters band — surfaces the co-occurrence clusters computed at recompute time */}
-      {!loading && clusters.length > 0 && (
+      {/* Clusters + cycles band — surfaces the co-occurrence clusters and dependency cycles */}
+      {!loading && (clusters.length > 0 || dependencyCycles.length > 0) && (
         <div
           style={{
             display: "flex",
@@ -1908,9 +1938,25 @@ export const TopologyPage = () => {
             flexShrink: 0,
           }}
         >
-          <span style={{ fontSize: 11, color: "var(--fg-3)", textTransform: "uppercase", letterSpacing: "0.1em", fontWeight: 500 }}>
-            Clusters
-          </span>
+          {dependencyCycles.length > 0 && (
+            <button
+              onClick={() => setCyclesHighlighted((v) => !v)}
+              title="Highlight skills that participate in a dependency cycle"
+              style={{
+                display: "inline-flex", alignItems: "center", gap: 6, padding: "5px 10px", borderRadius: 8,
+                background: cyclesHighlighted ? "rgba(224, 168, 0, 0.12)" : "var(--bg-1)",
+                border: `1px solid ${cyclesHighlighted ? "rgba(224, 168, 0, 0.5)" : "var(--border)"}`,
+                color: cyclesHighlighted ? "#E0A800" : "var(--fg-2)", fontSize: 12, cursor: "pointer", fontWeight: 500,
+              }}
+            >
+              ⚠ {dependencyCycles.length} dependency cycle{dependencyCycles.length !== 1 ? "s" : ""}
+            </button>
+          )}
+          {clusters.length > 0 && (
+            <span style={{ fontSize: 11, color: "var(--fg-3)", textTransform: "uppercase", letterSpacing: "0.1em", fontWeight: 500 }}>
+              Clusters
+            </span>
+          )}
           {clusters.map((c) => {
             const active = selectedClusterId === c.cluster_id;
             const label = c.custom_name || c.cluster_name;
@@ -1950,8 +1996,8 @@ export const TopologyPage = () => {
               </span>
             );
           })}
-          {selectedClusterId && (
-            <button onClick={() => setSelectedClusterId(null)} style={ghostBtnStyle}>
+          {(selectedClusterId || cyclesHighlighted) && (
+            <button onClick={() => { setSelectedClusterId(null); setCyclesHighlighted(false); }} style={ghostBtnStyle}>
               Clear highlight
             </button>
           )}
@@ -2001,6 +2047,7 @@ export const TopologyPage = () => {
           skills={skills}
           persistCounts={persistCounts}
           usageCounts={usageCounts}
+          centrality={centrality}
           totalPrompts={totalPrompts}
           onFocus={(id) => setFocusedSkillId(id)}
           onSeedPrompt={onSeedPrompt}
