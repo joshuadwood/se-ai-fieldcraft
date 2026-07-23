@@ -159,11 +159,14 @@ const DOC_NAME_GRAPH_CENTRALITY = "graph-centrality";
 const DOC_NAME_COOCCURRENCE = "cooccurrence-matrix";
 const DOC_NAME_ANTHROPIC = "anthropic-credentials";
 const DOC_NAME_DEPENDS_MIGRATION = "depends-on-id-migration";
+const DOC_NAME_DISCLAIMER = "disclaimer-dismissed";
 
-// Blob documents that hold secrets (DT platform token lives in settings; the
-// Anthropic key in its own blob). These must NEVER be shared tenant-wide — bulk
-// visibility operations always skip them and force them private.
-const SENSITIVE_DOC_NAMES: ReadonlySet<string> = new Set([DOC_NAME_SETTINGS, DOC_NAME_ANTHROPIC]);
+// Blob documents that must stay per-user / private and NEVER be shared tenant-wide:
+// secret-bearing ones (DT platform token in settings, the Anthropic key), plus the
+// per-user disclaimer-dismissed preference (private ownership is what makes it
+// per-user on a shared tenant). Bulk visibility operations always skip these and
+// force them private.
+const SENSITIVE_DOC_NAMES: ReadonlySet<string> = new Set([DOC_NAME_SETTINGS, DOC_NAME_ANTHROPIC, DOC_NAME_DISCLAIMER]);
 
 function escapeFilterValue(value: string): string {
   return value.replace(/'/g, "''");
@@ -683,6 +686,22 @@ export async function loadAnthropicKey(): Promise<string | null> {
 
 export async function saveAnthropicKey(apiKey: string): Promise<void> {
   return writeBlob(DOC_NAME_ANTHROPIC, { apiKey });
+}
+
+// ── Disclaimer acknowledgement (per-user, private blob) ───────────────────────
+// Persisted in the Document API (not localStorage) so a user's "Don't show this
+// again" choice follows them across devices. Private by ownership → per-user.
+export async function loadDisclaimerDismissed(): Promise<boolean> {
+  try {
+    const doc = await readBlob<{ dismissed?: boolean }>(DOC_NAME_DISCLAIMER, {});
+    return doc.dismissed === true;
+  } catch {
+    return false; // on error, err toward showing the notice
+  }
+}
+
+export async function saveDisclaimerDismissed(): Promise<void> {
+  return writeBlob(DOC_NAME_DISCLAIMER, { dismissed: true });
 }
 
 // ── Download events (singleton blob) ─────────────────────────────────────────

@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from "react";
+import { loadDisclaimerDismissed, saveDisclaimerDismissed } from "../../lib/storage";
 
 // Boot-time "unofficial community app" notice. Shown on every load UNLESS the user
-// has ticked "Don't show this again" (persisted per-browser in localStorage, so on
-// a shared tenant each person acknowledges once on their own machine).
+// has ticked "Don't show this again" — persisted per-user in the Document API (a
+// private blob), so the choice follows them across devices and browsers.
 
-const DISMISS_KEY = "sefc.disclaimer.dismissed";
 const REPO_URL = "https://github.com/jwood1985/se-ai-fieldcraft";
 const REPO_LABEL = "github.com/jwood1985/se-ai-fieldcraft";
 const AMBER = "#E0A800";
@@ -12,23 +12,29 @@ const AMBER = "#E0A800";
 export const DisclaimerModal: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [dontShow, setDontShow] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    let dismissed = false;
-    try {
-      dismissed = localStorage.getItem(DISMISS_KEY) === "1";
-    } catch {
-      /* localStorage unavailable — show the notice */
-    }
-    if (!dismissed) setOpen(true);
+    let cancelled = false;
+    loadDisclaimerDismissed()
+      .then((dismissed) => {
+        if (!cancelled && !dismissed) setOpen(true);
+      })
+      .catch(() => {
+        if (!cancelled) setOpen(true); // err toward showing the notice
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   if (!open) return null;
 
-  const handleContinue = () => {
+  const handleContinue = async () => {
     if (dontShow) {
+      setSaving(true);
       try {
-        localStorage.setItem(DISMISS_KEY, "1");
+        await saveDisclaimerDismissed();
       } catch {
         /* ignore — worst case the notice shows again next boot */
       }
@@ -131,7 +137,8 @@ export const DisclaimerModal: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={handleContinue}
+            onClick={() => void handleContinue()}
+            disabled={saving}
             style={{
               width: "100%",
               padding: "11px 16px",
@@ -141,10 +148,11 @@ export const DisclaimerModal: React.FC = () => {
               color: "#1a1300",
               fontSize: 14,
               fontWeight: 700,
-              cursor: "pointer",
+              cursor: saving ? "wait" : "pointer",
+              opacity: saving ? 0.75 : 1,
             }}
           >
-            Continue
+            {saving ? "Saving…" : "Continue"}
           </button>
         </div>
       </div>
