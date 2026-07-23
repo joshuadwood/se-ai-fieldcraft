@@ -59,6 +59,10 @@ describe("defaultSettings", () => {
     expect(settings.sources).toEqual(DEFAULT_SOURCES);
   });
 
+  it("defaults uploads to tenant-shared so a communal deployment shares its catalog", () => {
+    expect(defaultSettings().documentVisibility).toBe("public");
+  });
+
   it("returns a fresh array each call, not a shared reference", () => {
     const a = defaultSettings();
     const b = defaultSettings();

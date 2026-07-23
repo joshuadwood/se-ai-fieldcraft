@@ -100,7 +100,11 @@ export const DEFAULT_SOURCES: string[] = [
 export const DEFAULT_FEEDBACK_EMAIL = "josh.wood@dynatrace.com";
 
 export function defaultSettings(): AppSettings {
-  return { defaultSource: "Claude Code", sources: [...DEFAULT_SOURCES], feedbackEmail: DEFAULT_FEEDBACK_EMAIL };
+  // Default to tenant-shared uploads so a communal (shared-tenant) deployment is a
+  // shared catalog out of the box; secrets (settings, Anthropic key) are never made
+  // public regardless — see SENSITIVE_DOC_NAMES. Individual skills can be toggled
+  // back to private per-card.
+  return { defaultSource: "Claude Code", sources: [...DEFAULT_SOURCES], documentVisibility: "public", feedbackEmail: DEFAULT_FEEDBACK_EMAIL };
 }
 
 export function normalizeSettings(settings: Partial<AppSettings> | null | undefined): AppSettings {

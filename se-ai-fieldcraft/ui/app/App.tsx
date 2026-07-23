@@ -12,6 +12,7 @@ import { FieldNotesPage } from "./pages/FieldNotes";
 import { FeedbackPage } from "./pages/Feedback";
 import { AdoptionPage } from "./pages/Adoption";
 import { CommandPalette } from "./components/CommandPalette";
+import { DisclaimerModal } from "./components/DisclaimerModal";
 
 export const App = () => {
   return (
@@ -20,6 +21,7 @@ export const App = () => {
         <Header />
       </Page.Header>
       <Page.Main>
+        <DisclaimerModal />
         <CommandPalette />
         <Routes>
           <Route path="/" element={<Navigate to="/skills" replace />} />
