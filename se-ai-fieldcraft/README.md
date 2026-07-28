@@ -2,10 +2,10 @@
 
 A Dynatrace **Strato** app for building a library of AI **skills** and **system prompts**. It catalogs Claude `SKILL.md` files, enriches them with AI‑computed context triggers and dependencies, visualizes how they relate to one another as a topology graph, and composes downloadable `CLAUDE.md` system prompts from reusable sections. All data is persisted on the Dynatrace platform via the Document API.
 
-**Current version:** `v0.31.0`
+**Current version:** `v0.31.2`
 **App ID:** `my.se.ai.fieldcraft` · **Environment:** `https://qof78400.apps.dynatrace.com/`
 
-> ⚠️ **Disclaimer:** field developed, not supported by Dynatrace. Use at your own risk.
+> ⚠️ **Unofficial community application** — field developed, **not an official Dynatrace application** and not supported by Dynatrace (you cannot open a support ticket on it). Use at your own risk. A boot‑time notice states this in‑app; you may file issues on this repository or fork it for your own use.
 
 ---
 
@@ -15,6 +15,7 @@ A Dynatrace **Strato** app for building a library of AI **skills** and **system 
 - [Screenshots](#screenshots)
 - [Features](#features)
 - [Quick Start](#quick-start)
+- [Installation & Token Permissions](#installation--token-permissions)
 - [Architecture](#architecture)
 - [Storage Schema](#storage-schema)
 - [Skill Data Model](#skill-data-model)
@@ -64,6 +65,11 @@ Compose structured `CLAUDE.md` files from reorderable sections with a markdown t
 Configure sources, categories, platforms, DT platform & Anthropic credentials, document visibility, the API reference, `skill_watcher` binaries, and topology graph parameters.
 
 ![Settings](docs/screenshots/settings.jpg)
+
+### Community Disclaimer (on boot)
+A one‑time notice shown on every load until dismissed with "Don't show this again," making clear this is an unofficial community app and linking to the repository. The dismissal is stored per‑user (Document API), so it follows you across devices.
+
+![Community disclaimer](docs/screenshots/disclaimer.jpg)
 
 ---
 
@@ -130,7 +136,7 @@ Organized into a left rail with a sticky save bar (unsaved‑change tracking per
 - **API reference** — per‑endpoint docs with curl/TypeScript/Python snippets, the skill JSON schema, and an **OpenAPI spec** download.
 - **Source categories** — manage sources, per‑source filesystem paths, and see skill counts; built‑in sources are protected.
 - **Skill categories** / **Skill platforms** — manage the taxonomies used in cards and filters.
-- **Document visibility** — set the default for new uploads and bulk make‑all‑public / make‑all‑private. Secret‑bearing documents (the `settings` blob holding the DT platform token, and the Anthropic key) are always excluded from bulk‑public and forced private, so sharing the catalog can never leak credentials.
+- **Document visibility** — set the default for new uploads (defaults to **tenant‑shared**, so a communal deployment shares its catalog out of the box) and bulk make‑all‑public / make‑all‑private. Secret‑bearing and per‑user documents (the `settings` blob holding the DT platform token, the Anthropic key, and the per‑user disclaimer‑dismissed flag) are always excluded from bulk‑public and forced private, so sharing the catalog can never leak credentials.
 - **Upload defaults** — default source pre‑selected in the upload dialog.
 - **Topology** — PMI threshold, traversal depth, auto‑recompute cadence, and show‑isolated‑nodes.
 
@@ -164,6 +170,57 @@ The token needs the scopes `document:documents:read`, `document:documents:write`
 
 ---
 
+## Installation & Token Permissions
+
+### 1. Get the code
+```bash
+git clone https://github.com/jwood1985/se-ai-fieldcraft.git
+cd se-ai-fieldcraft/se-ai-fieldcraft        # the app lives one level down
+npm install
+```
+
+### 2. Point the build at your tenant
+Set `app.config.json → environmentUrl` to your environment (default is `https://qof78400.apps.dynatrace.com/`):
+```json
+{ "app": { "id": "my.se.ai.fieldcraft", "version": "0.31.2" },
+  "environmentUrl": "https://<your-tenant>.apps.dynatrace.com/" }
+```
+
+### 3. Create the deploy token
+In your Dynatrace environment, create a **Platform token** (Settings → Platform → Tokens, or via the Account Management API) with the scopes needed to install and run an AppEngine app:
+
+| Scope | Why |
+|---|---|
+| `app-engine:apps:install` | Deploy / update the app on the environment |
+| `app-engine:apps:run` | Run the deployed app |
+
+> `dt-app deploy` will tell you explicitly if your token is missing a scope — add what it reports. Keep this token out of source control; pass it inline at deploy time.
+
+### 4. Deploy
+```bash
+DT_APP_PLATFORM_TOKEN=<deploy-token> npm run deploy
+# or: DT_APP_PLATFORM_TOKEN=$(cat /path/to/token) npx dt-app deploy
+```
+Bump the version in **both** `ui/app/components/Header.tsx` (`APP_VERSION`) and `app.config.json` before each deploy — Dynatrace rejects re‑deploying the same version with a changed checksum.
+
+### 5. App runtime scopes (granted at install, no action needed)
+These are declared in `app.config.json` and requested when a user first opens the app; the platform grants them per‑user. The app reads/writes only its own documents:
+
+| Scope | Used for |
+|---|---|
+| `document:documents:read` | Read persisted skills and prompt history |
+| `document:documents:write` | Persist uploaded skills and saved prompts |
+| `document:documents:delete` | Remove skills and prompts on user action |
+
+### 6. Optional tokens/keys
+- **Anthropic API key** — enter once in **Settings → Anthropic** to enable enrichment, recommendations, and Improve. Stored in its own document and read **server‑side** by the App Functions, so it never reaches the browser. Without it the app still catalogs, versions, graphs, and composes prompts — only the AI features are disabled.
+- **In‑app DT API token** (**Settings → API access**) and **`skill_watcher`** — for scripting the Document API directly (see [API Reference](#api-reference)) or syncing a local skill folder. These use `document:documents:read` / `write` / `delete`.
+
+### Sharing with a team (shared tenant)
+Deploy once to a tenant the team can access. Uploaded skills **default to tenant‑shared** so everyone sees the communal catalog (toggle any skill private per‑card; secret‑bearing documents are never shared). The shared tenant starts with an empty catalog — seed it by **Download All** from an existing deployment and **Import** the ZIP. Each user sets their own Anthropic key, and the boot disclaimer is acknowledged per‑user.
+
+---
+
 ## Architecture
 
 | Layer | Technology |
@@ -193,8 +250,10 @@ A legacy all‑in‑one `skills` blob is auto‑migrated to per‑skill document
 | `prompts` | `se-ai-fieldcraft` | Saved system‑prompt history (`PromptEntry[]`, up to 50) |
 | `prompt-draft` | `se-ai-fieldcraft` | Autosave working copy of the current prompt |
 | `settings` | `se-ai-fieldcraft` | Sources, categories, platforms, templates, tokens, topology params |
-| `anthropic-credentials` | `se-ai-fieldcraft` | Anthropic API key (isolated document) |
+| `anthropic-credentials` | `se-ai-fieldcraft` | Anthropic API key (isolated document, always private) |
+| `disclaimer-dismissed` | `se-ai-fieldcraft` | Per‑user boot‑disclaimer acknowledgement (always private) |
 | `skill-downloads` | `se-ai-fieldcraft` | Download events `{ skillId, timestamp }[]` |
+| `skill-usage` | `se-ai-fieldcraft` | Usage events (skill referenced in a saved prompt) |
 | `graph-edges` | `se-ai-fieldcraft` | Computed topology edges |
 | `graph-clusters` | `se-ai-fieldcraft` | Detected skill clusters |
 | `graph-centrality` | `se-ai-fieldcraft` | Keystone scores `{ scores, computed_at }` |
@@ -244,12 +303,14 @@ interface SkillReference { filename: string; path: string; content: string; }
 
 ## AI Enrichment & Recommendations
 
-Two App Functions run server‑side (`functions.call(...)` from `anthropicEnrich.ts`); both take the user's Anthropic key and model and return structured JSON:
+Four App Functions run server‑side (`functions.call(...)` from `anthropicEnrich.ts`). The Anthropic key is **read server‑side** from its own document — only the (non‑secret) model is passed from the browser. Each returns structured JSON:
 
 - **`api/enrich-skill.function.ts`** — given a skill's content, returns either `context_triggers` (3–5 short "use when" phrases) or `depends_on` (skill names filtered to your existing catalog).
 - **`api/recommend-skills.function.ts`** — given a Tasks description plus the catalog's skills and their triggers, returns up to 5 recommendations, each with a one‑sentence reason.
+- **`api/improve-skill.function.ts`** — given a skill's content and its failing quality checks, drafts the missing pieces (tighter description, `USE FOR` / `DO NOT USE FOR` guidance, more triggers) for the **Improve** flow.
+- **`api/anthropic-health.function.ts`** — an end‑to‑end connectivity check behind Settings → Anthropic → **Test connection**.
 
-Running these server‑side keeps the API key out of the browser and sidesteps the Dynatrace app CSP, which blocks direct `connect-src` to external domains.
+Running these server‑side keeps the API key out of the browser and sidesteps the Dynatrace app CSP, which blocks direct `connect-src` to external domains. Every exposed App Function has colocated tests (`*.test.ts`).
 
 ---
 
@@ -301,27 +362,44 @@ Authenticate with `Authorization: Api-Token <platform-token>` and the `document:
 se-ai-fieldcraft/                # the app (this directory)
 ├── app.config.json              # app metadata, version, DT scopes
 ├── package.json
-├── api/                         # server-side App Functions
+├── api/                         # server-side App Functions (each with a *.test.ts)
 │   ├── enrich-skill.function.ts     # Anthropic: context_triggers / depends_on
 │   ├── recommend-skills.function.ts # Anthropic: skill recommendations
+│   ├── improve-skill.function.ts    # Anthropic: draft fixes for failing quality checks
+│   ├── anthropic-health.function.ts # connectivity health check
+│   ├── _shared/                     # server-side Anthropic client + key read
 │   └── tsconfig.json                # typeRoots must use ../node_modules/ paths
 ├── ui/
 │   ├── main.tsx
 │   ├── app/
-│   │   ├── App.tsx              # routes
+│   │   ├── App.tsx              # routes + boot DisclaimerModal + CommandPalette
 │   │   ├── tokens.css           # Dynatrace-tinted dark design tokens
-│   │   ├── components/          # Header, Panel, Section, PageTitle, Card, Kpi, VersionHistoryModal
+│   │   ├── components/          # Header, Panel, Section, PageTitle, Kpi, CommandPalette,
+│   │   │                        #   DisclaimerModal, ImproveSkillModal, MergeSkillsModal,
+│   │   │                        #   PromptDiffModal, VersionHistoryModal
 │   │   └── pages/               # Skills, SkillDetails, SystemPrompt, Topology, Adoption, FieldNotes, Feedback, Settings, About
-│   ├── lib/
-│   │   ├── storage.ts           # all Document API CRUD + download tracking
+│   ├── lib/                     # pure logic modules (most have colocated *.test.ts)
+│   │   ├── storage.ts           # all Document API CRUD, events, migrations
 │   │   ├── skillParser.ts       # SKILL.md frontmatter + category inference
+│   │   ├── skillRefs.ts         # depends_on id resolution + name→id migration
+│   │   ├── skillQuality.ts      # per-skill quality score
+│   │   ├── skillSimilarity.ts   # Jaccard near-duplicate detection
+│   │   ├── skillMerge.ts        # merge + dependant repointing
 │   │   ├── graphCompute.ts      # co-occurrence, PMI, edges, clusters
+│   │   ├── graphCentrality.ts   # PageRank + betweenness (keystone)
+│   │   ├── depGraph.ts          # cycle detection, transitive closure, topo order
+│   │   ├── promptCompose.ts     # related-skill + missing-dependency suggestions
+│   │   ├── promptDiff.ts        # LCS section/line diff
+│   │   ├── adoptionStats.ts     # usage/download analytics
 │   │   ├── anthropicEnrich.ts   # App Function client wrappers
 │   │   ├── skillDownload.ts     # JSZip single/bulk export
+│   │   ├── skillImport.ts       # ZIP catalog import
 │   │   ├── openApiSpec.ts       # OpenAPI 3.0 spec + download
+│   │   ├── commandBus.ts        # cross-page command events (palette)
 │   │   ├── starterPrompt.ts     # default CLAUDE.md sections
 │   │   └── useMediaQuery.ts     # responsive hook
 │   └── assets/                  # icons + logos (se-fieldcraft-icon.svg)
+├── smoke/                       # post-deploy smoke test (run.mjs) + artifacts
 ├── scripts/                     # skill_watcher (Go canonical + Python ref + binaries)
 └── docs/screenshots/
 ```
@@ -342,9 +420,11 @@ A single **dark** palette (`ui/app/tokens.css`) tinted with the Dynatrace brand 
 |---|---|
 | `npm run start` | Dev server with hot reload |
 | `npm run build` | Production build to `dist/` |
-| `npm run deploy` | Build and deploy to the environment in `app.config.json` |
+| `npm run deploy` | Build and deploy to the environment in `app.config.json` (needs `DT_APP_PLATFORM_TOKEN`) |
 | `npm run uninstall` | Remove the app from the environment |
 | `npm run lint` | ESLint (typescript‑eslint, react‑hooks, security, no‑secrets, MS SDL) |
+| `npm test` | Run the Vitest unit + mocked suites (`*.test.ts`) |
+| `npm run smoke` | Post‑deploy smoke test — logs into the live app and checks each route (needs `DT_USERNAME`/`DT_PASSWORD`) |
 
 ---
 
