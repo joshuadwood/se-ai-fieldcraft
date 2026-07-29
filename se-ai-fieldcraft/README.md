@@ -21,7 +21,7 @@ A Dynatrace **Strato** app for building a library of AI **skills** and **system 
 - [Skill Data Model](#skill-data-model)
 - [AI Enrichment & Recommendations](#ai-enrichment--recommendations)
 - [Topology Graph](#topology-graph)
-- [skill_watcher — local sync tool](#skill_watcher--local-sync-tool)
+- [skill_watcher — background sync daemon](#skill_watcher--background-sync-daemon)
 - [API Reference](#api-reference)
 - [Project Structure](#project-structure)
 - [Theming](#theming)
@@ -32,7 +32,7 @@ A Dynatrace **Strato** app for building a library of AI **skills** and **system 
 
 ## Overview
 
-SE AI Fieldcraft turns a scattered collection of Claude skills into a managed, searchable, versioned library, and makes it easy to author the `CLAUDE.md` system prompts that put those skills to work. It runs entirely on Dynatrace AppEngine — the UI is TypeScript/React on the Strato design system, persistence is the Document API, and all outbound AI calls run server‑side in App Functions. The Anthropic key is entered once in Settings and stored in its own document; the App Functions read it server‑side, so it is never sent from the browser on enrichment or recommendation calls.
+SE AI Fieldcraft turns a scattered collection of Claude skills into a managed, searchable, versioned library, and makes it easy to author the `CLAUDE.md` system prompts that put those skills to work. Skills can be added by hand in the UI or **synced automatically** from a local folder by the bundled [`skill_watcher` daemon](#skill_watcher--background-sync-daemon). It runs entirely on Dynatrace AppEngine — the UI is TypeScript/React on the Strato design system, persistence is the Document API, and all outbound AI calls run server‑side in App Functions. The Anthropic key is entered once in Settings and stored in its own document; the App Functions read it server‑side, so it is never sent from the browser on enrichment or recommendation calls.
 
 Eight areas, each a top‑nav tab:
 
@@ -77,6 +77,7 @@ A one‑time notice shown on every load until dismissed with "Don't show this ag
 
 ### Skills Catalog
 - **Upload** a skill folder of `SKILL.md` files (single or recursive directory scan) with a chosen **source** label applied to the whole batch.
+- **Automatic sync** — the [`skill_watcher` daemon](#skill_watcher--background-sync-daemon) (Go or Python) watches a local directory and auto‑uploads new/changed skills on a poll interval, so on‑disk edits keep the catalog current without manual uploads.
 - **Auto‑parsing** of frontmatter and body: name, description, category, tags, tools, model, summary, line count, approximate token weight, and regex‑scanned tool targets (Claude Code, Copilot, Cursor, MCP, …).
 - **AI enrichment** — server‑side Anthropic calls compute `context_triggers` (3–5 "use when" phrases) and `depends_on` (related skills from your catalog). Enrich one skill or bulk‑enrich a selection.
 - **Batch‑enrich missing triggers** — a one‑click strip appears when any skills have no `context_triggers`, enriching them all in a single pass with progress.
@@ -132,7 +133,7 @@ Organized into a left rail with a sticky save bar (unsaved‑change tracking per
 - **App info** — read‑only app ID, version, environment.
 - **API access** — DT platform API token (masked, show/copy).
 - **Anthropic** — API key (stored in an isolated document), model selector, a **Test connection** button (an end‑to‑end health check that reads the saved key server‑side and makes a tiny Anthropic call), and the auto‑recommend toggle.
-- **skill_watcher** — download the Linux/Windows binaries and config template for the local sync tool.
+- **skill_watcher** — download the Linux/Windows binaries and config template for the background sync daemon.
 - **API reference** — per‑endpoint docs with curl/TypeScript/Python snippets, the skill JSON schema, and an **OpenAPI spec** download.
 - **Source categories** — manage sources, per‑source filesystem paths, and see skill counts; built‑in sources are protected.
 - **Skill categories** / **Skill platforms** — manage the taxonomies used in cards and filters.
@@ -325,18 +326,25 @@ Connected components above the PMI threshold are grouped into **clusters**. The 
 
 ---
 
-## skill_watcher — local sync tool
+## skill_watcher — background sync daemon
 
-`skill_watcher` keeps a local directory of `SKILL.md` files continuously synced into the app's document store, so authoring skills on disk automatically updates the catalog.
+`skill_watcher` is a **polling daemon** that watches a local directory of `SKILL.md` files and **automatically uploads** new and changed skills into the app's document store — so authoring skills on disk keeps the catalog up to date with no manual uploads. It runs continuously on an interval (default **60s**), or once and exits with `--interval 0`.
 
 - **What it does** — recursively scans a directory, parses each `SKILL.md` (same frontmatter + category logic as the browser), and uploads new/changed skills via the Document API with optimistic locking. It detects staleness by comparing local mtime to the remote `versionedAt`/`uploadedAt`, bumps versions (major on a new day, minor same day), archives prior versions, and can optionally call Anthropic for `context_triggers` and `depends_on`.
-- **Two implementations** — `skill_watcher.go` is **canonical** (stdlib‑only; pre‑built Linux and Windows binaries ship in `scripts/dist/` and are downloadable from **Settings → skill_watcher**). `skill_watcher.py` is a functionally equivalent Python 3.11+ reference (needs `requests`). Both share one config format.
-- **Run it:**
+- **Two implementations (pick either)** — `skill_watcher.go` is **canonical** (stdlib‑only; pre‑built Linux and Windows binaries ship in `scripts/dist/` and are downloadable from **Settings → skill_watcher**). `skill_watcher.py` is a functionally equivalent Python 3.11+ reference (needs `requests`). Both are identical in behavior and share one `skill_watcher.toml` config.
+- **Run it (foreground / one‑shot / preview):**
   ```bash
   ./skill_watcher --directory ~/.claude/skills --token dt0s16.XXXX --interval 60
   # one-shot: --interval 0   ·   preview only: --dry-run
   ```
-  Common flags: `--source` (label, default `Claude Code`), `--base-url` (tenant), `--anthropic-key`, `--anthropic-model` (default `claude-haiku-4-5-20251001`). Settings can also be supplied via `skill_watcher.toml`. See [`scripts/README.md`](scripts/README.md) for build and config details.
+- **Run it as a background daemon:**
+  ```bash
+  nohup ./skill_watcher --config skill_watcher.toml >> ~/skill-watcher.log 2>&1 &
+  ```
+  For a managed service, wrap that command in a **systemd** unit (Linux), a **launchd** plist (macOS), or **NSSM / Task Scheduler** (Windows) so it starts on boot and restarts on failure.
+- **Config & flags** — `--source` (label, default `Claude Code`), `--base-url` (tenant), `--anthropic-key`, `--anthropic-model` (default `claude-haiku-4-5-20251001`); all settable via `skill_watcher.toml`. CLI flags override the config. See [`scripts/README.md`](scripts/README.md) for build and config details.
+
+> The daemon needs a DT platform token with `document:documents:read` / `write` / `delete` — the same scopes the app uses (see [Installation & Token Permissions](#installation--token-permissions)).
 
 ---
 
