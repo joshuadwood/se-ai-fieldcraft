@@ -2,7 +2,7 @@
 
 A Dynatrace **Strato** app for building a library of AI **skills** and **system prompts**. It catalogs Claude `SKILL.md` files, enriches them with AI‑computed context triggers and dependencies, visualizes how they relate to one another as a topology graph, and composes downloadable `CLAUDE.md` system prompts from reusable sections. All data is persisted on the Dynatrace platform via the Document API.
 
-**Current version:** `v0.31.2`
+**Current version:** `v1.0.0`
 **App ID:** `my.se.ai.fieldcraft` · **Environment:** `https://qof78400.apps.dynatrace.com/`
 
 > ⚠️ **Unofficial community application** — field developed, **not an official Dynatrace application** and not supported by Dynatrace (you cannot open a support ticket on it). Use at your own risk. A boot‑time notice states this in‑app; you may file issues on this repository or fork it for your own use.
@@ -193,7 +193,7 @@ npm install
 ### 2. Point the build at your tenant
 Set `app.config.json → environmentUrl` to your environment (default is `https://qof78400.apps.dynatrace.com/`):
 ```json
-{ "app": { "id": "my.se.ai.fieldcraft", "version": "0.31.2" },
+{ "app": { "id": "my.se.ai.fieldcraft", "version": "1.0.0" },
   "environmentUrl": "https://<your-tenant>.apps.dynatrace.com/" }
 ```
 
