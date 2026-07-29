@@ -52,9 +52,19 @@ Eight areas, each a top‑nav tab:
 ## Screenshots
 
 ### Skills Catalog
-Browse, filter, enrich, version, and download your Claude skill library. A stats strip shows total skills, a 14‑day upload sparkline, and category distribution; each card carries a 14‑day download sparkline.
+Browse, filter, enrich, version, and download your Claude skill library. A stats strip shows total skills, sources, downloads, prompt uses, a 14‑day upload sparkline, and category distribution; each card carries a quality score, source, version, triggers, and dependency links.
 
 ![Skills Catalog](se-ai-fieldcraft/docs/screenshots/skills-catalog.jpg)
+
+### Skill Details
+Per‑skill deep dive: parsed metadata, computed token weight and tool targets, AI‑enriched context triggers and dependencies, quality checks, version history, and similar‑skill/merge actions.
+
+![Skill Details](se-ai-fieldcraft/docs/screenshots/skill-details.jpg)
+
+### Topology Graph
+Interactive Cytoscape graph of how skills co‑occur, depend on, and reference each other — with clusters, keystone centrality, a dependency‑cycle highlight, minimap, and top‑PMI‑edge panel.
+
+![Topology Graph](se-ai-fieldcraft/docs/screenshots/topology.jpg)
 
 ### System Prompt Builder
 Compose structured `CLAUDE.md` files from reorderable sections with a markdown toolbar. Reference your skill library inline, get AI skill recommendations from the Tasks section, save to history, and download as markdown.
