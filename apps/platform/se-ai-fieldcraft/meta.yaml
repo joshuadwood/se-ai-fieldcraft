@@ -1,0 +1,35 @@
+title: "SE AI Fieldcraft"
+description: >
+  A Dynatrace AppEngine (Strato) app that catalogs Claude Agent Skills and
+  composes downloadable CLAUDE.md system prompts — with server-side AI
+  enrichment, a skill-relationship topology graph, quality scoring, and
+  adoption analytics. All data persists in the Dynatrace Document API.
+purpose: >
+  SE teams accumulate Claude skills and CLAUDE.md system prompts scattered across
+  tools and teammates, where they get duplicated, forgotten, or applied
+  inconsistently — there is no shared place to see what already exists or whether
+  it is actually being used. SE AI Fieldcraft gives one shared, versioned library
+  to browse and search every skill, see which skills are actually adopted versus
+  never used, understand how skills relate through dependency and co-occurrence
+  graphs, and assemble a well-structured CLAUDE.md in minutes instead of
+  re-discovering the same skill twice.
+author: "Josh Wood"
+contact: "josh.wood@dynatrace.com"
+asset_type: app
+use_case: platform
+deployment:
+  - SaaS
+tags:
+  - AIAgent
+  - MCP
+setup_instructions: >
+  1. Open the app source in src/. 2. Set src/app.config.json -> environmentUrl to
+  your tenant (https://<your-tenant>.apps.dynatrace.com/). 3. From src/, run
+  `npm install`. 4. Create a Dynatrace platform token with the
+  `app-engine:apps:install` and `app-engine:apps:run` scopes. 5. Deploy with
+  `DT_APP_PLATFORM_TOKEN=<token> npm run deploy`. 6. Open the app, go to
+  Settings -> Anthropic, and paste an Anthropic API key to enable AI enrichment
+  and recommendations (optional — the catalog, graph, and prompt builder work
+  without it). 7. On the Skills tab, upload a folder of SKILL.md files, or run the
+  skill_watcher daemon in src/scripts/ to keep a local skill directory in sync.
+tenant_url: "https://qof78400.apps.dynatrace.com/ui/apps/my.se.ai.fieldcraft"
